@@ -98,13 +98,15 @@ carve-js renders. Source positions are kept wherever the Carve AST has them.
 | `abbreviation`                                       | `carveAbbreviation`                                                              |
 | `small_caps`, `ruby`                                 | `carveSmallCaps`, `carveRuby` / `carveRubyText`                                  |
 | `mention`, `tag`, `inline_extension`                 | `carveMention`, `carveTag`, `carveExtension` (`name`)                            |
+| `leaf_extension`                                     | `carveLeafExtension` (`name`), a `div.ext-NAME`                                  |
 | `admonition`, `directive`                            | `carveAdmonition`, `carveDirective` (`kind`), with `carveContainerTitle` and `carveContainerLabel` |
 | `div`, `line_block`, `section`                       | `carveDiv`, `carveLineBlock`, `carveSection`                                     |
 | `definition_list`                                    | `carveDefinitionList`, `carveDefinitionTerm`, `carveDefinitionDescription`       |
 | a block with a `caption`, `figure_group`             | `carveFigure`, `carveFigureGroup`, `carveFigureCaption`                          |
 | expanded `include`                                   | the included blocks                                                              |
 | `block_extension`                                    | its fallback blocks                                                              |
-| `comment`, `abbreviation_def`, `citation_definition`, non-HTML raw | dropped (carve-js renders nothing for them)                        |
+| `snippet_use`                                        | the expanded definition, as carve-js renders it                                  |
+| `comment`, `abbreviation_def`, `citation_definition`, `snippet_definition`, non-HTML raw | dropped (carve-js renders nothing for them) |
 
 `carveElement` nodes hold internal structure (`<rp>`, `<colgroup>`, an
 equation number). TypeScript types for the custom nodes are exported and added

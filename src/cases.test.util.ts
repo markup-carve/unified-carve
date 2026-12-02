@@ -47,5 +47,15 @@ export const cases: Array<[string, string, AcceptedDifference[]?]> = [
   ['inline note beside a label that looks generated', 'x^[inline] y[^carve-inline-1]\n\n[^carve-inline-1]: authored\n'],
   ['footnote ending in a block', 'a[^n]\n\n[^n]: note\n\n    > quoted\n'],
   ['thematic break with attributes', '{.sep}\n***\n'],
+  // C2-B-238, C2-H-218: the leaf extension line.
+  ['leaf extension line', '{#intro}\n::youtube[dQw4w9WgXcQ]{title="T" width=640}\n\n::embed[]\n'],
+  ['glued div name', ':::note\nGlued.\n:::\n'],
+  // C2-N-091: snippet uses render the expanded definition.
+  ['snippets', '{$ver}: 0.2.0\n\n{$rel .badge}: [docs](https://e.com)\n\nInstall {{ $ver }}, see {{ $rel }}.\n\n{{ $rel }}\n'],
+  ['equals headings and a typed metadata block', '= One\n\n{#m}\n---yaml\na: 1\n---\n\n== Two\n'],
+  ['ordered task list', '1. [x] a\n2. [ ] b\n', [TASK_CHECKBOX_NAME]],
+  // C2-H-210: revision metadata on insertions, deletions and comments.
+  ['revision metadata', '{+in+}{author=ann datetime=2026-11-01} {-out-}{author=bo cite=u} {#note#}{author=ann datetime=d .c} {+x+}{author=a data-author=b}\n'],
+  ['footnote with an empty body', 'a[^1]\n\n[^1]: {%%}\n'],
   ['bidi controls are stripped', 'a‮b `c‮d`\n'],
 ]

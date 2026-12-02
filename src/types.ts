@@ -2,7 +2,7 @@ import type { Data, Parent, PhrasingContent, RootContent } from 'mdast'
 
 /** Flow-level nodes for Carve constructs mdast has no node for. */
 export type CarveBlockType =
-  | 'carveSection' | 'carveAdmonition' | 'carveDirective' | 'carveDiv' | 'carveLineBlock'
+  | 'carveSection' | 'carveAdmonition' | 'carveDirective' | 'carveDiv' | 'carveLineBlock' | 'carveLeafExtension'
   | 'carveContainerTitle' | 'carveContainerLabel'
   | 'carveDefinitionList' | 'carveDefinitionTerm' | 'carveDefinitionDescription'
   | 'carveFigure' | 'carveFigureGroup' | 'carveFigureCaption'
@@ -21,6 +21,8 @@ export interface CarveBlockNode extends Parent {
   data?: Data
   /** The admonition or directive kind, on `carveAdmonition` and `carveDirective`. */
   kind?: string
+  /** The extension name, on `carveLeafExtension`. */
+  name?: string
 }
 
 export interface CarveInlineNode extends Parent {

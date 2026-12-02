@@ -52,6 +52,8 @@ interface AttrOptions {
   classes?: string[]
   /** Attributes the renderer derives from structure. */
   keys?: string[]
+  /** C2-H-210: revision keys the renderer wrote as `data-` attributes. */
+  revisionKeys?: readonly string[]
 }
 
 const ADMONITION_LABELS: Record<string, string> = {
@@ -86,10 +88,11 @@ export function fromMdastWithDiagnostics(root: Root): FromMdastResult {
   }
   const front: TopLevel[] = []
   const body: TopLevel[] = []
-  for (const node of nodes) {
-    if (node.type === 'yaml' || node.type === 'toml') front.push({ type: 'frontmatter', format: node.type, value: `${node.value ?? ''}\n` })
+  nodes.forEach((node, index) => {
+    // C2-B-218: only the first block is bare frontmatter; a later one is a typed metadata block in place.
+    if (isFrontmatter(node)) (index === 0 ? front : body).push(frontmatter(node))
     else body.push(...blocks([node], ctx))
-  }
+  })
   const abbreviations: TopLevel[] = [...ctx.abbreviations].map(([key, expansion]) => ({ type: 'abbreviation_def', key, expansion, namespace: 'abbr' }))
   const document: DocumentNode = { type: 'document', astVersion: '2.0', children: [...front, ...abbreviations, ...body, ...ctx.definitions] }
   return { document, diagnostics: ctx.diagnostics }
@@ -147,8 +150,9 @@ function attrsOf(node: MdNode, opts: AttrOptions = {}): Attrs | undefined {
       if (classes.length) out.classes = classes
       continue
     }
-    const name = find(html, property).attribute
-    if (dropped.has(name.toLowerCase())) continue
+    const attribute = find(html, property).attribute
+    if (dropped.has(attribute.toLowerCase())) continue
+    const name = opts.revisionKeys?.find((key) => attribute === `data-${key}`) ?? attribute
     keyValues.push([name, value === true ? '' : Array.isArray(value) ? value.join(' ') : String(value)])
   }
   if (keyValues.length) out.keyValues = keyValues
@@ -211,6 +215,10 @@ function block(node: MdNode, ctx: Context): Block[] {
       return [container(node, ctx)]
     case 'carveLineBlock':
       return [lineBlock(node, ctx)]
+    case 'carveLeafExtension': {
+      const name = String(node['name'] ?? '')
+      return [withAttrs({ type: 'leaf_extension', name, children: inlines(node.children ?? [], ctx) }, attrsOf(node, { classes: [`ext-${name}`] }))]
+    }
     case 'carveDefinitionList':
       return [definitionList(node, ctx)]
     case 'carveFigure':
@@ -228,7 +236,11 @@ function block(node: MdNode, ctx: Context): Block[] {
       return []
     case 'footnoteDefinition':
       if (!ctx.inlineNotes.has(String(node['identifier']))) {
-        ctx.definitions.push({ type: 'footnote', key: String(node['identifier']), namespace: 'footnote', children: blocks(node.children, ctx) })
+        const body = blocks(node.children, ctx)
+        // C2-M-063: a note is never empty; one with no content holds the paragraph of `[^1]: {%%}`.
+        const empty = body.every((child) => child.type === 'paragraph' && child.children.length === 0)
+        const children: Block[] = empty ? [{ type: 'paragraph', children: [{ type: 'comment', form: 'braced', value: '' }] }] : body
+        ctx.definitions.push({ type: 'footnote', key: String(node['identifier']), namespace: 'footnote', children })
       }
       return []
     case 'yaml':
@@ -260,7 +272,16 @@ function trailingBreaks(nodes: Inline[]): number {
 function section(node: MdNode, ctx: Context): Block[] {
   const [first, ...rest] = node.children ?? []
   if (first?.type !== 'heading') return blocks(node.children, ctx)
-  return [heading(first, prop(node, 'id'), ctx), ...blocks(rest, ctx)]
+  const content = rest.flatMap((child) => isFrontmatter(child) ? [frontmatter(child) as unknown as Block] : block(child, ctx))
+  return [heading(first, prop(node, 'id'), ctx), ...content]
+}
+
+function isFrontmatter(node: MdNode): boolean {
+  return node.type === 'yaml' || node.type === 'toml'
+}
+
+function frontmatter(node: MdNode): TopLevel {
+  return { type: 'frontmatter', format: node.type as 'yaml' | 'toml', value: `${node.value ?? ''}\n` }
 }
 
 function heading(node: MdNode, sectionId: string | undefined, ctx: Context): Block {
@@ -371,7 +392,7 @@ function flowOrParagraph(nodes: MdNode[] | undefined, ctx: Context): Block[] {
 
 const FLOW_TYPES = new Set([
   'paragraph', 'heading', 'thematicBreak', 'blockquote', 'list', 'table', 'code', 'math', 'definition', 'footnoteDefinition', 'yaml', 'toml',
-  'carveSection', 'carveAdmonition', 'carveDirective', 'carveDiv', 'carveLineBlock', 'carveDefinitionList', 'carveFigure', 'carveFigureGroup', 'carveTable',
+  'carveSection', 'carveAdmonition', 'carveDirective', 'carveDiv', 'carveLineBlock', 'carveLeafExtension', 'carveDefinitionList', 'carveFigure', 'carveFigureGroup', 'carveTable',
 ])
 
 function isPhrasing(node: MdNode): boolean {
@@ -633,7 +654,7 @@ function inline(node: MdNode, ctx: Context): Inline[] {
     case 'html':
       return [{ type: 'raw_inline', format: 'html', value: node.value ?? '' }]
     case 'carveCriticComment':
-      return [{ type: 'critic_comment', value: plain(node) }]
+      return [withAttrs({ type: 'critic_comment', value: plain(node) }, attrsOf(node, { classes: ['critic-comment'], revisionKeys: ['author', 'datetime'] }))]
     case 'carveSpan':
       return [semanticSpan(node, ctx)]
     case 'carveSmallCaps':
@@ -656,7 +677,8 @@ function inline(node: MdNode, ctx: Context): Inline[] {
     }
     default: {
       const wrapper = WRAPPERS[node.type]
-      if (wrapper) return [withAttrs({ type: wrapper, children: children() }, attrsOf(node))]
+      const revisionKeys = wrapper === 'insert' || wrapper === 'delete' ? ['author'] : []
+      if (wrapper) return [withAttrs({ type: wrapper, children: children() }, attrsOf(node, { revisionKeys }))]
       unmapped(node, ctx)
       return node.children ? children() : []
     }
