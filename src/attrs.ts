@@ -83,6 +83,8 @@ export interface AttrOptions {
   dropId?: boolean
   /** Key-value names a structural attribute already wrote. */
   drop?: string[]
+  /** C2-H-210: revision keys written as `data-` attributes in place, unless an authored one exists. */
+  revisionKeys?: readonly string[]
 }
 
 /** Carve attributes as carve-js renders them on an element named `tag`: id, classes, then the pairs. */
@@ -94,7 +96,11 @@ export function attrList(attrs: Attrs | undefined, policy: UrlPolicy | undefined
   if (classes.length) out.push(['class', classes.join(' ')])
   const dropped = new Set([...(opts.drop ?? []), ...INTERNAL_KEYS].map((name) => name.toLowerCase()))
   const pairs: Array<[string, string]> = []
-  for (const [name, value] of attrs?.keyValues ?? []) {
+  const authored = new Set((attrs?.keyValues ?? []).map(([name]) => name.toLowerCase()))
+  for (const [key, value] of attrs?.keyValues ?? []) {
+    const revision = opts.revisionKeys?.includes(key) === true
+    if (revision && authored.has(`data-${key}`)) continue
+    const name = revision ? `data-${key}` : key
     if (dropped.has(name.toLowerCase()) || isDangerousAttrName(name) || !HTML_ATTR_NAME_RE.test(name)) continue
     pairs.push([name, sanitizeAttrValue(name, value, policy)])
   }

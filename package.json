@@ -41,7 +41,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@markup-carve/carve": "github:markup-carve/carve-js#078dcb39c6e2c5de797e01dbc0c92cf9d039c1ed",
+    "@markup-carve/carve": "github:markup-carve/carve-js#f920e3444d2c35a5570659c60be33b50912003d9",
     "@types/mdast": "^4.0.4",
     "@types/unist": "^3.0.3",
     "property-information": "^7.2.0",

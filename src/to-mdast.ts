@@ -1,5 +1,6 @@
 import {
   parse,
+  renderWithDocumentTransforms,
   type Attrs,
   type Block,
   type CaptionNode,
@@ -91,6 +92,7 @@ type TopLevel = DocumentNode['children'][number]
 
 /** Convert a resolved Carve 0.2 tree (`parse(source)`) to mdast. */
 export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
+  doc = expandSnippets(doc)
   const ctx: Context = {
     sections: options.sections !== false,
     rawHtml: options.rawHtml === true,
@@ -135,6 +137,25 @@ export function carveToMdast(source: string, options: ToMdastOptions = {}): Root
   return toMdast(parse(source, { positions: true, ...includes }), { ...options, source })
 }
 
+/**
+ * C2-N-091: carve-js expands snippet uses in its render stage and exports no
+ * call for it, so the expanded view comes from a pass-through document transform.
+ */
+function expandSnippets(doc: DocumentNode): DocumentNode {
+  if (!holdsSnippetUse(doc.children)) return doc
+  let view: DocumentNode | undefined
+  renderWithDocumentTransforms(doc, [{ name: 'unified-carve-snippets', transform: (tree) => (view = tree) }])
+  return view ?? doc
+}
+
+function holdsSnippetUse(nodes: readonly unknown[]): boolean {
+  return (nodes as Array<{ type?: string; [key: string]: unknown }>).some((node) => {
+    if (!node || typeof node !== 'object') return false
+    if (node.type === 'snippet_use') return true
+    return Object.values(node).some((value) => Array.isArray(value) && holdsSnippetUse(value))
+  })
+}
+
 function collectTargets(nodes: readonly unknown[], ctx: Context): void {
   for (const node of nodes as Array<{ type?: string; [key: string]: unknown }>) {
     if (!node || typeof node !== 'object') continue
@@ -171,6 +192,7 @@ function topLevel(node: TopLevel, ctx: Context): MdNode[] {
     case 'footnote':
     case 'abbreviation_def':
     case 'citation_definition':
+    case 'snippet_definition':
       return []
     default:
       return convertBlock(node, ctx)
@@ -375,6 +397,11 @@ function convertBlock(block: Block, ctx: Context): MdNode[] {
       return [withPosition({ type: 'code', lang: 'html', meta: null, value: trimNewline(clean(block.value)) }, block.pos, ctx)]
     case 'block_extension':
       return convertBlocks(block.fallback.length ? block.fallback : block.children, ctx)
+    case 'leaf_extension': {
+      const ext = custom('carveLeafExtension', 'div', attrs(block, ctx, { tag: 'div', baseClasses: [`ext-${block.name}`] }), inlines(block.children, ctx), block.pos, ctx)
+      ext['name'] = block.name
+      return [ext]
+    }
     case 'comment':
       return []
     default:
@@ -735,8 +762,8 @@ function referenceAttrs(node: { key?: string; attrs?: Attrs }, ctx: Context): At
   return merged
 }
 
-function wrap(type: string, hName: string, node: { attrs?: Attrs; pos?: CarvePosition; children: Inline[] }, ctx: Context): MdNode {
-  return custom(type, hName, attrs(node, ctx), inlines(node.children, ctx), node.pos, ctx)
+function wrap(type: string, hName: string, node: { attrs?: Attrs; pos?: CarvePosition; children: Inline[] }, ctx: Context, opts?: AttrOptions): MdNode {
+  return custom(type, hName, attrs(node, ctx, opts), inlines(node.children, ctx), node.pos, ctx)
 }
 
 function link(url: string | undefined, title: string | null, children: MdNode[], list: AttrList, pos: CarvePosition | undefined, ctx: Context): MdNode {
@@ -773,11 +800,11 @@ function inline(node: Inline, ctx: Context): MdNode[] {
     case 'highlight':
       return [wrap('carveHighlight', 'mark', node, ctx)]
     case 'insert':
-      return [wrap('carveInsert', 'ins', node, ctx)]
+      return [wrap('carveInsert', 'ins', node, ctx, { revisionKeys: ['author'] })]
     case 'delete':
-      return [wrap('carveDelete', 'del', node, ctx)]
+      return [wrap('carveDelete', 'del', node, ctx, { revisionKeys: ['author'] })]
     case 'critic_comment':
-      return [custom('carveCriticComment', 'span', [['class', 'critic-comment']], [text(node.value, undefined, ctx)], node.pos, ctx)]
+      return [custom('carveCriticComment', 'span', attrs(node, ctx, { baseClasses: ['critic-comment'], revisionKeys: ['author', 'datetime'] }), [text(node.value, undefined, ctx)], node.pos, ctx)]
     case 'code':
       return [withProps(withPosition({ type: 'inlineCode', value: clean(node.value) }, node.pos, ctx), attrs(node, ctx))]
     case 'link': {
