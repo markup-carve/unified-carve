@@ -32,7 +32,3 @@ console.log(String(file))
 
 - [Carve documentation](https://markup-carve.github.io/carve/)
 - [unified-carve API and behavior](docs/README.md)
-
-## License
-
-[MIT](LICENSE)
