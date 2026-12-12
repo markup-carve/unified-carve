@@ -174,21 +174,7 @@ jobs:
           registry-url: https://registry.npmjs.org
           cache: npm
       - run: npm ci
-      - name: Check whether a previous attempt reached npm
-        id: registry
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          package="$(node -p "encodeURIComponent(require('./package.json').name)")"
-          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-            "https://registry.npmjs.org/${package}/${VERSION}")"
-          case "$status" in
-            200) echo 'already_published=true' >> "$GITHUB_OUTPUT" ;;
-            404) echo 'already_published=false' >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::npm returned HTTP $status."; exit 1 ;;
-          esac
       - run: npm publish --access public --provenance
-        if: steps.registry.outputs.already_published != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
