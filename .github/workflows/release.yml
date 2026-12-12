@@ -63,11 +63,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate > "$RUNNER_TEMP/releases.json"
-          jq -e --arg tag "$VERSION" --arg sha "$GITHUB_SHA" '
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[]' > "$RUNNER_TEMP/releases.ndjson"
+          jq -s -e --arg tag "$VERSION" --arg sha "$GITHUB_SHA" '
             [.[] | select(.tag_name == $tag and .draft == true and .target_commitish == $sha and ((.body // "") | length > 0))] | length == 1
-          ' "$RUNNER_TEMP/releases.json" || {
+          ' "$RUNNER_TEMP/releases.ndjson" || {
             echo '::error::Create one draft release with this tag, target commit, and notes before dispatch.'
+            exit 1
+          }
+      - name: Check that npm has not published this version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          package="$(node -p "encodeURIComponent(require('./package.json').name)")"
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            "https://registry.npmjs.org/${package}/${VERSION}")"
+          test "$status" = 404 || {
+            echo "::error::npm returned HTTP $status for this version; release cannot proceed."
             exit 1
           }
       - run: npm ci
@@ -150,9 +161,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          release="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
-            --jq "[.[] | select(.tag_name == \"$VERSION\" and .draft)] | first")"
-          id="$(printf '%s' "$release" | jq -r '.id // empty')"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[]' > "$RUNNER_TEMP/releases.ndjson"
+          id="$(jq -s -r --arg tag "$VERSION" '[.[] | select(.tag_name == $tag and .draft)] | first | .id // empty' "$RUNNER_TEMP/releases.ndjson")"
           test -n "$id" || {
             echo "::error::Draft release ${VERSION} is missing."
             exit 1
