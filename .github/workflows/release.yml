@@ -141,7 +141,7 @@ jobs:
     timeout-minutes: 30
     needs: [tag]
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
@@ -156,19 +156,30 @@ jobs:
       - run: npm publish --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  finalize:
+    name: Publish the release notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [publish]
+    permissions:
+      contents: write
+    steps:
       - name: Publish the draft notes after npm succeeds
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[]' > "$RUNNER_TEMP/releases.ndjson"
-          id="$(jq -s -r --arg tag "$VERSION" '[.[] | select(.tag_name == $tag and .draft)] | first | .id // empty' "$RUNNER_TEMP/releases.ndjson")"
+          id="$(jq -s -r --arg tag "$VERSION" '[.[] | select(.tag_name == $tag)] | first | .id // empty' "$RUNNER_TEMP/releases.ndjson")"
           test -n "$id" || {
-            echo "::error::Draft release ${VERSION} is missing."
+            echo "::error::Release ${VERSION} is missing."
             exit 1
           }
-          gh api "repos/$GITHUB_REPOSITORY/releases/$id" -X PATCH \
-            -f tag_name="$VERSION" -F draft=false > /dev/null
+          if jq -s -e --arg tag "$VERSION" '[.[] | select(.tag_name == $tag)] | first | .draft' "$RUNNER_TEMP/releases.ndjson" > /dev/null; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id" -X PATCH \
+              -f tag_name="$VERSION" -F draft=false > /dev/null
+          fi
           gh api "repos/$GITHUB_REPOSITORY/releases/$id" | jq -e \
             --arg tag "$VERSION" --arg sha "$GITHUB_SHA" \
             '.tag_name == $tag and .draft == false and .target_commitish == $sha'
