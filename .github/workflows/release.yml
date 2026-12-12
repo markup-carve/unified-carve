@@ -39,6 +39,7 @@ jobs:
           const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
           const changelog = readFileSync('CHANGELOG.md', 'utf8')
           const engine = pkg.dependencies?.['@markup-carve/carve']
+          const engineLock = lock.packages['node_modules/@markup-carve/carve']
           if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Use a stable X.Y.Z version')
           if (pkg.version !== version || lock.version !== version || lock.packages[''].version !== version) {
             throw new Error('The version must match package.json and package-lock.json')
@@ -48,6 +49,11 @@ jobs:
           }
           if (!/^\^?\d+\.\d+\.\d+$/.test(engine ?? '') || lock.packages[''].dependencies['@markup-carve/carve'] !== engine) {
             throw new Error('Release requires a registry version of @markup-carve/carve in both manifests')
+          }
+          const source = engineLock?.resolved && new URL(engineLock.resolved)
+          if (source?.protocol !== 'https:' || source.hostname !== 'registry.npmjs.org' ||
+              !source.pathname.startsWith('/@markup-carve/carve/-/carve-')) {
+            throw new Error('The lockfile must resolve @markup-carve/carve from npm')
           }
           JS
           test "$GITHUB_REF" = refs/heads/main || {
@@ -123,9 +129,24 @@ jobs:
       - name: Tag the verified commit
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" || {
             echo '::error::Main moved after verification. Start a new run.'
+            exit 1
+          }
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[]' > "$RUNNER_TEMP/releases.ndjson"
+          jq -s -e --arg tag "$VERSION" --arg sha "$GITHUB_SHA" '
+            [.[] | select(.tag_name == $tag and .draft == true and .target_commitish == $sha and ((.body // "") | length > 0))] | length == 1
+          ' "$RUNNER_TEMP/releases.ndjson" || {
+            echo '::error::The draft changed while approval was pending.'
+            exit 1
+          }
+          package="$(node -p "encodeURIComponent(require('./package.json').name)")"
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            "https://registry.npmjs.org/${package}/${VERSION}")"
+          test "$status" = 404 || {
+            echo "::error::npm returned HTTP $status for this version after approval."
             exit 1
           }
           if git ls-remote --exit-code origin "refs/tags/${VERSION}" > /dev/null; then
@@ -153,7 +174,21 @@ jobs:
           registry-url: https://registry.npmjs.org
           cache: npm
       - run: npm ci
+      - name: Check whether a previous attempt reached npm
+        id: registry
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          package="$(node -p "encodeURIComponent(require('./package.json').name)")"
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            "https://registry.npmjs.org/${package}/${VERSION}")"
+          case "$status" in
+            200) echo 'already_published=true' >> "$GITHUB_OUTPUT" ;;
+            404) echo 'already_published=false' >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::npm returned HTTP $status."; exit 1 ;;
+          esac
       - run: npm publish --access public --provenance
+        if: steps.registry.outputs.already_published != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
