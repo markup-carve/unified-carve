@@ -167,14 +167,41 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.version }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
           cache: npm
       - run: npm ci
+      - name: Confirm the tag and compare any existing npm artifact
+        id: artifact
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$(git ls-remote origin "refs/tags/$VERSION" | cut -f1)" = "$GITHUB_SHA" || {
+            echo '::error::The release tag no longer points to the verified commit.'
+            exit 1
+          }
+          npm pack --dry-run --json > "$RUNNER_TEMP/pack.json"
+          expected="$(jq -r '.[0].integrity' "$RUNNER_TEMP/pack.json")"
+          package="$(node -p "encodeURIComponent(require('./package.json').name)")"
+          status="$(curl --silent --show-error --output "$RUNNER_TEMP/npm-version.json" --write-out '%{http_code}' \
+            "https://registry.npmjs.org/${package}/${VERSION}")"
+          case "$status" in
+            404) echo 'already_published=false' >> "$GITHUB_OUTPUT" ;;
+            200)
+              actual="$(jq -r '.dist.integrity // empty' "$RUNNER_TEMP/npm-version.json")"
+              test -n "$actual" && test "$actual" = "$expected" || {
+                echo '::error::The published npm artifact differs from the verified package.'
+                exit 1
+              }
+              echo 'already_published=true' >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "::error::npm returned HTTP $status."; exit 1 ;;
+          esac
       - run: npm publish --access public --provenance
+        if: steps.artifact.outputs.already_published != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -186,11 +213,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
       - name: Publish the draft notes after npm succeeds
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
+          test "$(git ls-remote origin "refs/tags/$VERSION" | cut -f1)" = "$GITHUB_SHA" || {
+            echo '::error::The release tag no longer points to the verified commit.'
+            exit 1
+          }
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[]' > "$RUNNER_TEMP/releases.ndjson"
           id="$(jq -s -r --arg tag "$VERSION" '[.[] | select(.tag_name == $tag)] | first | .id // empty' "$RUNNER_TEMP/releases.ndjson")"
           test -n "$id" || {
