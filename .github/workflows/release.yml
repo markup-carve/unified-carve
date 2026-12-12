@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without a leading v
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify the release candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # Draft releases are visible to this token.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check version, changelog, and dependency
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+
+          const version = process.env.VERSION
+          const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
+          const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
+          const changelog = readFileSync('CHANGELOG.md', 'utf8')
+          const engine = pkg.dependencies?.['@markup-carve/carve']
+          if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Use a stable X.Y.Z version')
+          if (pkg.version !== version || lock.version !== version || lock.packages[''].version !== version) {
+            throw new Error('The version must match package.json and package-lock.json')
+          }
+          if (!changelog.split('\n').some(line => line === `## ${version}` || line === `## [${version}]`)) {
+            throw new Error(`CHANGELOG.md needs a ${version} section`)
+          }
+          if (!/^\^?\d+\.\d+\.\d+$/.test(engine ?? '') || lock.packages[''].dependencies['@markup-carve/carve'] !== engine) {
+            throw new Error('Release requires a registry version of @markup-carve/carve in both manifests')
+          }
+          JS
+          test "$GITHUB_REF" = refs/heads/main || {
+            echo '::error::Run this workflow from main.'
+            exit 1
+          }
+          if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null; then
+            echo "::error::Tag ${VERSION} already exists."
+            exit 1
+          fi
+      - name: Check the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate > "$RUNNER_TEMP/releases.json"
+          jq -e --arg tag "$VERSION" --arg sha "$GITHUB_SHA" '
+            [.[] | select(.tag_name == $tag and .draft == true and .target_commitish == $sha and ((.body // "") | length > 0))] | length == 1
+          ' "$RUNNER_TEMP/releases.json" || {
+            echo '::error::Create one draft release with this tag, target commit, and notes before dispatch.'
+            exit 1
+          }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - name: Check the npm tarball
+        run: |
+          npm pack --dry-run --json > "$RUNNER_TEMP/pack.json"
+          jq -e '.[0].files | map(.path) | index("dist/index.js") != null' "$RUNNER_TEMP/pack.json"
+          jq -e '.[0].files | all(.[]; (.path | test("^dist/.*\\.test\\.") | not))' "$RUNNER_TEMP/pack.json"
+
+  npm-credential:
+    name: Check the npm credential
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Authenticate with npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          test -n "${NODE_AUTH_TOKEN:-}" || {
+            echo '::error::NPM_TOKEN is unavailable.'
+            exit 1
+          }
+          npm whoami > /dev/null
+
+  tag:
+    name: Approve and create the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [verify, npm-credential]
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag the verified commit
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" || {
+            echo '::error::Main moved after verification. Start a new run.'
+            exit 1
+          }
+          if git ls-remote --exit-code origin "refs/tags/${VERSION}" > /dev/null; then
+            echo "::error::Tag ${VERSION} appeared after verification."
+            exit 1
+          fi
+          git tag "$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$VERSION"
+
+  publish:
+    name: Publish the approved package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [tag]
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.version }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm ci
+      - run: npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish the draft notes after npm succeeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq "[.[] | select(.tag_name == \"$VERSION\" and .draft)] | first")"
+          id="$(printf '%s' "$release" | jq -r '.id // empty')"
+          test -n "$id" || {
+            echo "::error::Draft release ${VERSION} is missing."
+            exit 1
+          }
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" -X PATCH \
+            -f tag_name="$VERSION" -F draft=false > /dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" | jq -e \
+            --arg tag "$VERSION" --arg sha "$GITHUB_SHA" \
+            '.tag_name == $tag and .draft == false and .target_commitish == $sha'
