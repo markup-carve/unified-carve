@@ -11,9 +11,10 @@ export {
   mdastToCarve,
   mdastToCarveWithDiagnostics,
   type FromMdastResult,
+  type Diagnostic,
+  type WriteOutput,
   type StringifyOptions,
 } from './from-mdast.js'
-export type { Diagnostic, WriteOutput } from '@markup-carve/carve'
 
 export type Options = Omit<ToMdastOptions, 'source'>
 
