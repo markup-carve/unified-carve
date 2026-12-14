@@ -40,6 +40,15 @@ test('carveParse and carveStringify process a document end to end', () => {
 const t = (value: string) => ({ type: 'text' as const, value })
 const paragraph = (...children: Root['children'][number][]) => ({ type: 'paragraph', children }) as Root['children'][number]
 
+test('mdast conversion produces an AST 3.0 tree accepted by the current writer', () => {
+  const root: Root = { type: 'root', children: [paragraph(t('Hello'))] }
+  const tree = fromMdast(root)
+  assert.equal(tree.astVersion, '3.0')
+  assert.deepEqual(tree.children, [{ type: 'paragraph', children: [{ type: 'text', value: 'Hello' }] }])
+  validateTree(tree)
+  assert.equal(mdastToCarve(root), 'Hello\n')
+})
+
 test('plain mdast writes canonical Carve', () => {
   const root = {
     type: 'root',

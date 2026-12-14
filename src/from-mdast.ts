@@ -4,13 +4,14 @@ import {
   type Attrs,
   type Block,
   type CaptionNode,
-  type Diagnostic,
+  type Diagnostic as EngineDiagnostic,
   type DocumentNode,
   type Inline,
+  type Marker,
   type TableCellNode,
   type TableNode,
   type TableRowNode,
-  type WriteOutput,
+  type Task,
 } from '@markup-carve/carve'
 import type { Root } from 'mdast'
 import type { Position } from 'unist'
@@ -20,6 +21,9 @@ export interface StringifyOptions {
   /** Pad the cells of each column of a pipe table to one display width, as carve-js `write` does. */
   alignTables?: boolean
 }
+
+export type Diagnostic = Omit<EngineDiagnostic, 'code'> & { code: EngineDiagnostic['code'] | 'mdast-unmapped' }
+export interface WriteOutput { source: string; diagnostics: Diagnostic[] }
 
 /** The Carve tree of an mdast tree, and an entry for each node that has no Carve counterpart. */
 export interface FromMdastResult {
@@ -94,7 +98,7 @@ export function fromMdastWithDiagnostics(root: Root): FromMdastResult {
     else body.push(...blocks([node], ctx))
   })
   const abbreviations: TopLevel[] = [...ctx.abbreviations].map(([key, expansion]) => ({ type: 'abbreviation_def', key, expansion, namespace: 'abbr' }))
-  const document: DocumentNode = { type: 'document', astVersion: '2.0', children: [...front, ...abbreviations, ...body, ...ctx.definitions] }
+  const document: DocumentNode = { type: 'document', astVersion: '3.0', children: [...front, ...abbreviations, ...body, ...ctx.definitions] }
   return { document, diagnostics: ctx.diagnostics }
 }
 
@@ -312,10 +316,10 @@ function list(node: MdNode, ctx: Context): Block {
   const ordered = node['ordered'] === true
   const items = node.children ?? []
   const start = Number(node['start'] ?? 1)
-  const style = prop(node, 'type')
+  const style = orderedStyle(prop(node, 'type'))
   const marker = ordered
-    ? { kind: 'ordered' as const, delimiter: prop(node, 'dataDelim') ?? '.', style: style ?? '1', ...(start === 1 ? {} : { start }) }
-    : { kind: 'bullet' as const, char: '-' }
+    ? { kind: 'ordered' as const, delimiter: orderedDelimiter(prop(node, 'dataDelim')), style, ...(start === 1 ? {} : { start }) }
+    : { kind: 'bullet' as const, char: '-' as const }
   const spread = node['spread'] === true || items.some((item) => item['spread'] === true)
   return withAttrs({
     type: 'list',
@@ -323,11 +327,24 @@ function list(node: MdNode, ctx: Context): Block {
     spacing: spread ? 'loose' : 'tight',
     children: items.map((item) => {
       const checked = item['checked']
-      const task = checked === true || checked === false ? { mark: prop(item, 'dataTaskState') ?? (checked ? 'x' : ' ') } : undefined
+      const task = checked === true || checked === false ? { mark: taskMark(prop(item, 'dataTaskState'), checked) } : undefined
       const attrs = task === undefined ? attrsOf(item) : attrsOf(item, { classes: ['task'], keys: ['data-task-state', 'style'] })
       return withAttrs({ type: 'list_item' as const, children: blocks(item.children, ctx), ...(task === undefined ? {} : { task }) }, attrs)
     }),
   }, attrsOf(node, { classes: ['task-list'], keys: ['type', 'data-delim'] }))
+}
+
+function orderedStyle(value: string | undefined): NonNullable<Marker['style']> {
+  return value === 'a' || value === 'A' || value === 'i' || value === 'I' ? value : '1'
+}
+
+function orderedDelimiter(value: string | undefined): NonNullable<Marker['delimiter']> {
+  return value === ')' ? ')' : '.'
+}
+
+function taskMark(value: string | undefined, checked: boolean): Task['mark'] {
+  if (value === ' ' || value === 'x' || value === '_' || value === '-' || value === '/' || value === '!' || value === '>' || value === '?') return value
+  return checked ? 'x' : ' '
 }
 
 function container(node: MdNode, ctx: Context): Block {
