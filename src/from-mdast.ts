@@ -94,7 +94,7 @@ export function fromMdastWithDiagnostics(root: Root): FromMdastResult {
     else body.push(...blocks([node], ctx))
   })
   const abbreviations: TopLevel[] = [...ctx.abbreviations].map(([key, expansion]) => ({ type: 'abbreviation_def', key, expansion, namespace: 'abbr' }))
-  const document: DocumentNode = { type: 'document', astVersion: '2.0', children: [...front, ...abbreviations, ...body, ...ctx.definitions] }
+  const document: DocumentNode = { type: 'document', astVersion: '3.0', children: [...front, ...abbreviations, ...body, ...ctx.definitions] }
   return { document, diagnostics: ctx.diagnostics }
 }
 
