@@ -141,9 +141,10 @@ function unmapped(node: MdNode, ctx: Context): void {
 /** hast properties back to Carve attributes, without what the renderer adds itself. */
 function attrsOf(node: MdNode, opts: AttrOptions = {}): Attrs | undefined {
   const props = node.data?.hProperties ?? {}
-  const out: Attrs = {}
+  const own = node.data?.carveAttrs
+  const out: Attrs = own?.id === undefined ? {} : { id: own.id }
   const dropped = new Set((opts.keys ?? []).map((key) => key.toLowerCase()))
-  const keyValues: Array<[string, string]> = [...(node.data?.carveAttrs?.keyValues ?? [])]
+  const keyValues: Array<[string, string]> = [...(own?.keyValues ?? [])]
   for (const [property, value] of Object.entries(props)) {
     if (value === undefined || value === null || value === false) continue
     if (property === 'id') {
@@ -494,7 +495,8 @@ function figure(node: MdNode, ctx: Context, panel = false): Block[] {
   }
   const out = { ...inner, ...(cap === undefined ? {} : { caption: cap }) } as Block & { attrs?: Attrs }
   if (attrs !== undefined) out.attrs = attrs
-  else delete out.attrs
+  // The panel of a figure group is generated; an id on its table is the table's own.
+  else if (!panel) delete out.attrs
   return [out]
 }
 
@@ -694,10 +696,10 @@ const WRAPPERS: Record<string, 'underline' | 'superscript' | 'subscript' | 'high
 function inline(node: MdNode, ctx: Context): Inline[] {
   const children = () => inlines(node.children, ctx)
   const title = typeof node['title'] === 'string' ? { tooltip: node['title'] } : {}
-  // An empty pair of marks writes nothing, so its attributes would become text.
+  // An empty pair of marks writes nothing.
   const wrapped = (type: 'emphasis' | 'strong' | 'strike' | (typeof WRAPPERS)[string], attrs: Attrs | undefined): Inline => {
     const content = children()
-    return withAttrs({ type, children: content.length || !attrs ? content : [placeholder()] }, attrs)
+    return withAttrs({ type, children: content.length ? content : [placeholder()] }, attrs)
   }
   switch (node.type) {
     case 'text':

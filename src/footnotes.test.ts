@@ -97,3 +97,15 @@ test('a collapsed or shortcut reference whose label is not the key is written in
     '<a href="/u">Foo</a>', '<a href="/u">Foo</a>', '<a href="/e"><em>foo</em></a>', '<img alt="Foo" src="/u"></img>', '<a href="/u">foo</a>', '<a href="/u">foo</a>',
   ].join(' ') + '</p>')
 })
+
+test('an authored id never takes an id the host generates for a note', () => {
+  for (const id of ['user-content-fn-n', 'user-content-fnref-n']) {
+    const source = `a[^n]{#${id}}\n\n[^n]: x\n`
+    assertUniqueIds(viaUnified(source))
+    assert.equal(mdastToCarve(carveToMdast(source)), source)
+  }
+})
+
+test('a mark without attributes that a moved note empties is written', () => {
+  assert.equal(mdastToCarve(carveToMdast('[*[^n]*](/l)\n\n[^n]: x\n')), '[*{%%}*](/l)[^n]\n\n[^n]: x\n')
+})

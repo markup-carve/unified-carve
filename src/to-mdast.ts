@@ -1196,6 +1196,12 @@ function footnoteReference(node: FootnoteRefNode | InlineFootnoteNode, identifie
   ctx.footnoteOrder.add(identifier)
   const reference = withPosition({ type: 'footnoteReference', identifier, label: key }, node.pos, ctx)
   withFootnoteKey(withProps(reference, attrs(node, ctx, { drop: ['href', 'role'] })), key)
+  const id = reference.data?.hProperties?.id
+  if (typeof id === 'string' && /^user-content-fn(?:ref)?-/i.test(id)) {
+    // The host generates ids of this form for notes and their references.
+    delete reference.data!.hProperties!.id
+    reference.data!.carveAttrs = { ...reference.data!.carveAttrs, id }
+  }
   if (!ctx.insideLink) return [reference]
   ctx.linkNotes.push(reference)
   return []

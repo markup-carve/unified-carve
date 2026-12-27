@@ -110,3 +110,12 @@ test('an authored admonition name survives writing', () => {
   assert.equal(mdastToCarve(carveToMdast(source)), source)
   assert.equal(mdastToCarve(carveToMdast('::: note "Title"\nhello\n:::\n')), '::: note "Title"\nhello\n:::\n')
 })
+
+test('a table in a figure group keeps the id a reference uses', () => {
+  const written = mdastToCarve(carveToMdast('::: figure\n{#t}\n|= A |\n| x |\n^ One\n\n{#u}\n|= B |\n| y |\n^ Two\n:::\n^ Figure #: All\n\nSee </#t>.\n'))
+  assert.match(written, /\{#t\}\n\|= A[^]*\{#u\}\n\|= B[^]*\[Figure 1a\]\(#t\)/)
+})
+
+test('a caption label takes no symbol from an inline extension', () => {
+  assert.match(viaUnified('{#f}\n![a](b)\n^ :spoiler[Fig :sun:] #: sun\n\nSee </#f>.\n'), /<a href="#f">Fig 1<\/a>/)
+})

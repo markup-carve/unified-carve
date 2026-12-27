@@ -37,7 +37,7 @@ function textOf(node: Inline, symbols: boolean): string {
     case 'ruby':
       return node.pairs.map((pair) => `${plainText(pair.base, symbols)}(${plainText(pair.annotation, symbols)})`).join('')
     case 'inline_extension':
-      return node.name === 'index' ? '' : plainText(node.children, symbols)
+      return node.name === 'index' ? '' : plainText(node.children)
     case 'symbol':
       return symbols ? `:${node.name}:` : ''
     default:
