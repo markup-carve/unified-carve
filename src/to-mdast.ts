@@ -673,7 +673,7 @@ function lineBlock(block: Extract<Block, { type: 'line_block' }>, ctx: Context):
     if (started && !brokenAlready) content.push({ type: 'break' })
     const converted = within(ctx, 'verse', true, () => inlines(withVerseLead(line.children), ctx))
     // A line ending in a hard break needs no second break before the next line.
-    brokenAlready = line.children[line.children.length - 1]?.type === 'hard_break'
+    brokenAlready = converted[converted.length - 1]?.type === 'break'
     content.push(...converted)
     started = true
   })
@@ -749,16 +749,17 @@ type RowGroup = Extract<TableNode['children'][number], { type: 'table_head' | 't
 
 /** The cells a row renders, with the first column each one covers; span continuations render nothing. */
 function placeRows(rows: TableRowNode[]): PlacedCell[][] {
-  // A table with continuation cells has one cell per column.
-  if (rows.some((row) => row.children.some((cell) => cell.span !== undefined))) {
-    return rows.map((row) => row.children.map((cell, column) => ({ cell, column })).filter(({ cell }) => cell.span === undefined))
-  }
   const covered: number[][] = []
   return rows.map((row, r) => {
     const taken = covered[r] ?? []
     const placed: PlacedCell[] = []
     let column = 0
-    for (const cell of row.children) {
+    row.children.forEach((cell, at) => {
+      // A continuation cell stands in its own column; a count without one, as other trees have it, takes the columns here.
+      if (cell.span !== undefined) {
+        column++
+        return
+      }
       while (taken[column]) column++
       const colspan = cell.colspan ?? 1
       const rowspan = cell.rowspan ?? 1
@@ -767,8 +768,10 @@ function placeRows(rows: TableRowNode[]): PlacedCell[][] {
         for (let dc = 0; dc < colspan; dc++) next[column + dc] = 1
       }
       placed.push({ cell, column })
-      column += colspan
-    }
+      let marked = 0
+      while (marked < colspan - 1 && row.children[at + 1 + marked]?.span === 'colspan') marked++
+      column += colspan - marked
+    })
     return placed
   })
 }

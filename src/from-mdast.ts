@@ -260,11 +260,13 @@ function block(node: MdNode, ctx: Context): Block[] {
 }
 
 /** The braced comment `{%%}`, which stands in a construct that has no content (C2-A-186). */
-const PLACEHOLDER: Inline = { type: 'comment', form: 'braced', value: '' }
+function placeholder(): Inline {
+  return { type: 'comment', form: 'braced', value: '' }
+}
 
 function filled(content: Block[]): Block[] {
   const empty = content.every((child) => child.type === 'paragraph' && child.children.length === 0)
-  return empty ? [{ type: 'paragraph', children: [PLACEHOLDER] }] : content
+  return empty ? [{ ...content[0], type: 'paragraph', children: [placeholder()] }] : content
 }
 
 /** The include that content consisting of its unchanged directive stands for. */
@@ -414,12 +416,21 @@ function lineBlock(node: MdNode, ctx: Context): Block {
   return withAttrs({ type: 'line_block', children: lines }, attrsOf(node, { classes: ['line-block'] }))
 }
 
-/** Text of a line with the no-break spaces `toMdast` wrote for its whitespace as spaces again. */
+/**
+ * Text of a line with the no-break spaces `toMdast` wrote for its whitespace as spaces again. A run at the end of a
+ * line, or at an end of an element, was authored: Carve keeps no spaces there.
+ */
 function verseSource(nodes: MdNode[], lead = true): MdNode[] {
   return nodes.map((node, at) => {
     if (node.children) return { ...node, children: verseSource(node.children, false) }
     if (node.type !== 'text') return node
-    return { ...node, value: node.value!.replace(lead && at === 0 ? /^\u00a0+|\u00a0{2,}/g : /\u00a0{2,}/g, (run) => ' '.repeat(run.length)) }
+    const value = node.value!.replace(/\u00a0+/g, (run, start: number, text: string) => {
+      const leads = at === 0 && start === 0
+      const ends = at === nodes.length - 1 && start + run.length === text.length
+      const written = leads ? lead : !ends && run.length > 1
+      return written ? ' '.repeat(run.length) : run
+    })
+    return { ...node, value }
   })
 }
 
@@ -428,7 +439,7 @@ function definitionList(node: MdNode, ctx: Context): Block {
   const children = (node.children ?? []).flatMap((child): Entry[] => {
     if (child.type === 'carveDefinitionTerm') {
       const term = inlines(child.children, ctx)
-      return [withAttrs({ type: 'definition_term' as const, children: term.length ? term : [PLACEHOLDER] }, attrsOf(child))]
+      return [withAttrs({ type: 'definition_term' as const, children: term.length ? term : [placeholder()] }, attrsOf(child))]
     }
     if (child.type === 'carveDefinitionDescription') return [withAttrs({ type: 'definition_description' as const, children: filled(flowOrParagraph(child.children, ctx)) }, attrsOf(child))]
     unmapped(child, ctx)
@@ -475,6 +486,11 @@ function figure(node: MdNode, ctx: Context, panel = false): Block[] {
   if (!('caption' in inner) && !['paragraph', 'block_quote', 'table', 'code_block'].includes(inner.type)) {
     unmapped(node, ctx)
     return [inner]
+  }
+  if (cap !== undefined && inner.type === 'paragraph' && inner.role === undefined) {
+    // Carve captions no plain paragraph, such as the source of an image without a definition.
+    unmapped(node, ctx)
+    return [withAttrs({ ...inner }, attrs ?? inner.attrs), ...cap.children]
   }
   const out = { ...inner, ...(cap === undefined ? {} : { caption: cap }) } as Block & { attrs?: Attrs }
   if (attrs !== undefined) out.attrs = attrs
@@ -681,7 +697,7 @@ function inline(node: MdNode, ctx: Context): Inline[] {
   // An empty pair of marks writes nothing, so its attributes would become text.
   const wrapped = (type: 'emphasis' | 'strong' | 'strike' | (typeof WRAPPERS)[string], attrs: Attrs | undefined): Inline => {
     const content = children()
-    return withAttrs({ type, children: content.length || !attrs ? content : [{ type: 'comment', form: 'braced', value: '' }] }, attrs)
+    return withAttrs({ type, children: content.length || !attrs ? content : [placeholder()] }, attrs)
   }
   switch (node.type) {
     case 'text':

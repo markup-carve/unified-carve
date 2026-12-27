@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { List, Table } from 'mdast'
-import { render } from '@markup-carve/carve'
-import { carveToMdast, mdastToCarve, mdastToCarveWithDiagnostics } from './index.js'
+import { parse, render } from '@markup-carve/carve'
+import { carveToMdast, fromMdast, mdastToCarve, mdastToCarveWithDiagnostics, toMdast } from './index.js'
 import { canonicalHtml, TASK_CHECKBOX_NAME, viaCarve, viaUnified } from './normalize.test.util.js'
 
 function assertSame(source: string): void {
@@ -78,4 +78,41 @@ test('a line block keeps whitespace columns and hard breaks', () => {
   ]) assertSame(source)
   assert.equal(viaUnified('::: |\na  b\n:::\n'), '<div class="line-block"><p>a\u00a0\u00a0b</p></div>')
   assert.equal(mdastToCarve(carveToMdast('::: |\n  a  b\n:::\n')), '::: |\n  a  b\n:::\n')
+})
+
+test('a table may mix continuation cells and plain span counts', () => {
+  const tree = parse('|= A |={>} B |={~} C |\n| a | < | c |\n| d | e | f |\n')
+  const table = tree.children[0] as unknown as { children: Array<{ children: Array<{ children: Array<Record<string, unknown>> }> }> }
+  const row = table.children.at(-1)!.children[1]!
+  row.children = [{ ...row.children[0], colspan: 2 }, row.children[2]!]
+  const cells = (toMdast(tree).children[0] as unknown as { children: Array<{ children: Array<{ children: Array<{ data: { hProperties: { style?: string } } }> }> }> }).children.at(-1)!.children[1]!.children
+  assert.equal(cells[1]!.data.hProperties.style, 'text-align: center;')
+})
+
+test('each empty construct gets a placeholder of its own', () => {
+  const tree = fromMdast(carveToMdast('- %% a\n- %% b\n'))
+  const [a, b] = (tree.children[0] as unknown as { children: Array<{ children: Array<{ children: unknown[] }> }> }).children
+  assert.notEqual(a!.children[0]!.children[0], b!.children[0]!.children[0])
+})
+
+test('an emptied paragraph of a list item keeps its attributes', () => {
+  const tree = carveToMdast('- {#p}\n  hi\n')
+  const item = (tree.children[0] as unknown as { children: Array<{ children: Array<{ children: unknown[] }> }> }).children[0]!
+  item.children[0]!.children = []
+  assert.match(mdastToCarve(tree), /\{#p\}/)
+})
+
+test('a comment line that ends in a hard break keeps the break of its line', () => {
+  const source = '::: |\nx\n{% c %}\\\ny\n:::\n'
+  assert.equal(canonicalHtml(viaUnified(source)), canonicalHtml(viaCarve(source)))
+})
+
+test('no-break spaces at the end of a verse line stay', () => {
+  for (const source of ['::: |\nword\u00a0\u00a0\nnext\n:::\n', '::: |\n[a\u00a0\u00a0]{.k} b\n:::\n']) assert.equal(mdastToCarve(carveToMdast(source)), source)
+})
+
+test('a caption without an image or table is written as a paragraph', () => {
+  const { source, diagnostics } = mdastToCarveWithDiagnostics(carveToMdast('{#i}\n![a][nope]\n^ Figure #: cap\n'))
+  assert.equal(source, '{#i}\n!\\[a]\\[nope]\n\nFigure 1: cap\n')
+  assert.deepEqual(diagnostics.map(({ code }) => code), ['mdast-unmapped'])
 })
