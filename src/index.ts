@@ -50,4 +50,4 @@ export const carveStringify: Plugin<[(StringifyOptions | undefined)?], Root, str
 }
 
 export default carveParse
-export type { CarveBlockNode, CarveBlockType, CarveElementNode, CarveInlineNode, CarveInlineType } from './types.js'
+export type { CarveBlockNode, CarveBlockType, CarveElementNode, CarveInlineNode, CarveInlineType, CarveMetadataNode } from './types.js'

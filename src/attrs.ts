@@ -119,8 +119,20 @@ export function hasKey(attrs: Attrs | undefined, name: string): boolean {
   return (attrs?.keyValues ?? []).some(([k]) => k.toLowerCase() === lower)
 }
 
+/** Whether hast would write `name` as another HTML attribute, as it writes `className` as `class`. */
+function isRenamed(name: string): boolean {
+  return find(html, name).attribute.toLowerCase() !== name.toLowerCase()
+}
+
+/** Node data for an attribute list; names hast cannot write stay in `carveAttrs` for `fromMdast`. */
+export function toData(list: AttrList): { hProperties: Properties; carveAttrs?: Attrs } {
+  const renamed = list.filter(([name]) => isRenamed(name))
+  if (!renamed.length) return { hProperties: toProperties(list) }
+  return { hProperties: toProperties(list.filter(([name]) => !isRenamed(name))), carveAttrs: { keyValues: renamed } }
+}
+
 /** Turn an attribute list into hast properties; a later duplicate does not replace an earlier one. */
-export function toProperties(list: AttrList): Properties {
+function toProperties(list: AttrList): Properties {
   const properties: Properties = {}
   for (const [name, value] of list) {
     if (name === 'class') {

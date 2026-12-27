@@ -11,6 +11,7 @@ import {
   type InlineFootnoteNode,
   type FootnoteNode,
   type FootnoteRefNode,
+  type FrontmatterNode,
   type IncludeConfig,
   type IncludeNode,
   type IncludeResolver,
@@ -25,7 +26,7 @@ import type { Properties } from 'hast'
 import type { Root } from 'mdast'
 import type { Point, Position } from 'unist'
 import { includeSource, plainText } from './plain-text.js'
-import { attrList, hasKey, sanitizeUrl, toProperties, type AttrList, type AttrOptions } from './attrs.js'
+import { attrList, hasKey, sanitizeUrl, toData, type AttrList, type AttrOptions } from './attrs.js'
 
 export interface ToMdastOptions {
   /**
@@ -61,7 +62,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string }
+  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string }
   position?: Position
   [key: string]: unknown
 }
@@ -269,9 +270,7 @@ function headingId(block: Extract<Block, { type: 'heading' }>): string | undefin
 function topLevel(node: TopLevel, ctx: Context): MdNode[] {
   switch (node.type) {
     case 'frontmatter':
-      return node.format === 'yaml' || node.format === 'toml'
-        ? [withPosition({ type: node.format, value: node.value.replace(/\n$/, '') }, node.pos, ctx)]
-        : []
+      return [frontmatter(node, ctx)]
     case 'link_reference_definition':
       return [withPosition({ type: 'definition', identifier: node.key, label: node.key, url: node.href, title: node.tooltip ?? null }, node.pos, ctx)]
     case 'footnote':
@@ -282,6 +281,14 @@ function topLevel(node: TopLevel, ctx: Context): MdNode[] {
     default:
       return convertBlock(node, ctx)
   }
+}
+
+function frontmatter(node: FrontmatterNode, ctx: Context): MdNode {
+  const source = trimNewline(node.value)
+  const data = node.attrs === undefined ? {} : { data: { carveAttrs: node.attrs } }
+  // mdast-util-to-hast writes an unknown node with a `value` as text, so an empty one renders nothing.
+  const content = node.format === 'yaml' || node.format === 'toml' ? { type: node.format, value: source } : { type: 'carveMetadata', format: node.format, source, value: '' }
+  return withPosition({ ...content, ...data }, node.pos, ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -346,25 +353,13 @@ function extendPosition(section: MdNode): void {
   if (section.position && last?.position) section.position = { start: section.position.start, end: last.position.end }
 }
 
-/** Add attributes to a node; with `before`, they come first and win a clash, as a block's attributes do over its image's. */
-function withProps(node: MdNode, list: AttrList, before = false): MdNode {
-  if (!list.length) return node
-  const added = toProperties(list)
-  const merged = before ? mergeProperties(added, node.data?.hProperties ?? {}) : { ...node.data?.hProperties, ...added }
-  node.data = { ...node.data, hProperties: merged }
+function withProps(node: MdNode, list: AttrList): MdNode {
+  if (list.length) node.data = { ...node.data, ...toData(list) }
   return node
 }
 
-function mergeProperties(first: Properties, second: Properties): Properties {
-  const out: Properties = { ...second, ...first }
-  const a = first['className'] as string[] | undefined
-  const b = second['className'] as string[] | undefined
-  if (a && b) out['className'] = [...new Set([...a, ...b])]
-  return out
-}
-
 function custom(type: string, hName: string, list: AttrList, children: MdNode[], pos: CarvePosition | undefined, ctx: Context): MdNode {
-  return withPosition({ type, data: { hName, hProperties: toProperties(list) }, children }, pos, ctx)
+  return withPosition({ type, data: { hName, ...toData(list) }, children }, pos, ctx)
 }
 
 function attrs(node: { attrs?: Attrs; lang?: string; dir?: string }, ctx: Context, opts?: AttrOptions): AttrList {
@@ -439,9 +434,9 @@ function paragraph(block: Extract<Block, { type: 'paragraph' }>, ctx: Context, p
   const own = attrs(block, ctx, { tag: captionedHere ? 'figure' : 'p', baseClasses: panel && captionedHere ? ['carve-figure-panel'] : [] })
   let content: MdNode[]
   if (lone) {
-    // A paragraph holding one image renders as the bare image, which takes the paragraph's attributes.
-    content = inlines(visible, ctx)
-    if (!captionedHere) withProps(content[0]!, own, true)
+    // C2-H-020: a paragraph holding one image renders as the bare image, whose attributes win over the paragraph's.
+    const merged = captionedHere ? lone : { ...lone, attrs: mergeAttrs(lone.attrs, block.attrs), lang: lone.lang ?? block.lang, dir: lone.dir ?? block.dir }
+    content = inline(merged, ctx)
   } else {
     content = [withProps(withPosition({ type: 'paragraph', children: inlines(block.children, ctx) }, block.pos, ctx), captionedHere ? [] : own)]
   }
@@ -541,10 +536,14 @@ function codeBlock(block: Extract<Block, { type: 'code_block' }>, ctx: Context, 
   if (block.title !== undefined) list.push(['title', plainText(block.title)])
   if (list.length) {
     // remark-rehype applies node data to the inner <code>, so its language class must be kept here.
-    const props = toProperties(list)
-    if (block.syntax) props['className'] = [`language-${block.syntax}`, ...((props['className'] as string[] | undefined) ?? [])]
-    node.data = { hProperties: props }
+    const data = toData(list)
+    if (block.syntax) data.hProperties['className'] = [`language-${block.syntax}`, ...((data.hProperties['className'] as string[] | undefined) ?? [])]
+    node.data = data
   }
+  if (ownAttrs && hasKey(block.attrs, 'title')) node.data!.carveOwnTitle = true
+  if (block.groupLabel !== undefined) node.data = { ...node.data, carveGroupLabel: block.groupLabel }
+  // mdast has one empty value for no line and for one blank line, which mdast-util-to-hast writes as no line.
+  if (block.value === '\n') node.data = { ...node.data, hChildren: [{ type: 'text', value: '\n' }] }
   return withPosition(node, block.pos, ctx)
 }
 
@@ -821,7 +820,8 @@ function gfmTable(node: TableNode, groups: RowGroup[], ownAttrs: AttrList, ctx: 
   const children = rows.map((row, r) => {
     const cells = placed[r]!.map((entry) => {
       const cell = withPosition({ type: 'tableCell', children: cellContent(entry.cell, ctx) }, entry.cell.pos, ctx)
-      cell.data = { hProperties: { align: undefined, ...toProperties(cellProps(entry, node, r === 0, ctx)) } }
+      const data = toData(cellProps(entry, node, r === 0, ctx))
+      cell.data = { ...data, hProperties: { align: undefined, ...data.hProperties } }
       return cell
     })
     return withProps(withPosition({ type: 'tableRow', children: cells }, row.pos, ctx), attrs(row, ctx))
@@ -866,9 +866,11 @@ function attrSource(attrs: Attrs | undefined): string {
 
 /** A resolved reference takes its definition's attributes; its own come first in a clash, its classes last. */
 function referenceAttrs(node: { key?: string; attrs?: Attrs }, ctx: Context): Attrs | undefined {
-  const def = node.key === undefined ? undefined : ctx.linkDefs.get(node.key)?.attrs
-  if (!def) return node.attrs
-  const own = node.attrs ?? {}
+  return mergeAttrs(node.attrs, node.key === undefined ? undefined : ctx.linkDefs.get(node.key)?.attrs)
+}
+
+function mergeAttrs(own: Attrs = {}, def: Attrs | undefined): Attrs {
+  if (!def) return own
   const merged: Attrs = {}
   const id = own.id ?? def.id
   if (id !== undefined) merged.id = id
@@ -976,7 +978,7 @@ function inline(node: Inline, ctx: Context): MdNode[] {
       const math: MdNode = withPosition({
         type: 'inlineMath',
         value: node.value,
-        data: { hName: 'span', hProperties: toProperties(props), hChildren: [{ type: 'text', value: body }] },
+        data: { hName: 'span', ...toData(props), hChildren: [{ type: 'text', value: body }] },
       }, node.pos, ctx)
       if (node.number === undefined) return [math]
       const label = `${node.numberPrefix ?? ''}${node.number}`
