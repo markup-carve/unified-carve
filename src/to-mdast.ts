@@ -17,7 +17,7 @@ import {
 import type { Properties } from 'hast'
 import type { Root } from 'mdast'
 import type { Position } from 'unist'
-import { attrList, hasKey, sanitizeUrl, toProperties, type AttrList, type AttrOptions } from './attrs.js'
+import { attrList, hasKey, sanitizeAttrValue, sanitizeUrl, toProperties, type AttrList, type AttrOptions } from './attrs.js'
 
 export interface ToMdastOptions {
   /**
@@ -935,7 +935,7 @@ function semanticSpan(node: Extract<Inline, { type: 'span' }>, ctx: Context): Md
     const value = valueOf(name)!
     const mapsTo = value !== '' ? SEMANTIC_VALUE_ATTRIBUTE[name] : undefined
     const own: Attrs = name === outermost ? riding : {}
-    const derived: AttrList = mapsTo !== undefined && !hasKey(own, mapsTo) ? [[mapsTo, value]] : []
+    const derived: AttrList = mapsTo !== undefined && !hasKey(own, mapsTo) ? [[mapsTo, sanitizeAttrValue(mapsTo, value, undefined)]] : []
     result = custom('carveSpan', name, [...derived, ...attrList(own, ctx.policy)], children, name === outermost ? node.pos : undefined, ctx)
     children = [result]
   }

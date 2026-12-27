@@ -55,6 +55,35 @@ test('the URL policy blanks a denied destination', () => {
   assert.deepEqual(urls, ['', '/ok'])
 })
 
+test('authored attribute values are filtered as carve-js filters them', () => {
+  const values: Array<[string, string]> = [
+    ['style', 'background:image-set(\\"https://e/x\\")'],
+    ['style', 'background:image(x)'],
+    ['style', 'background:src(x)'],
+    ['style', '--a:\\"/*\\";background:url(x);--b:\\"*/\\"'],
+    ['style', 'ur/**/l(x)'],
+    ['style', 'background:u\\\\72 l(x)'],
+    ['style', 'color:red'],
+    ['background', '/a.png javascript:y'],
+    ['background', '/a.png'],
+    ['abbr', 'data:x'],
+    ['abbr', 'Note: x'],
+    ['time', 'javascript:y'],
+    ['lang', 'javascript:y'],
+  ]
+  for (const [name, value] of values) assertEquivalent(`[x]{${name}="${value}"}\n`)
+})
+
+test('the default deny list holds for attribute values under every URL policy', () => {
+  const span = (key: string, allow: string[]) => {
+    const paragraph = carveToMdast(`[x]{${key}="javascript:y"}\n`, { urlPolicy: { allow } }).children[0]!
+    assert.ok(paragraph.type === 'paragraph')
+    return paragraph.children[0]!.data as { hProperties: Record<string, unknown> }
+  }
+  assert.equal(span('data-x', ['javascript']).hProperties['dataX'], '')
+  assert.equal(span('srcset', ['javascript']).hProperties['srcSet'], '')
+})
+
 test('offsets count string positions, not UTF-8 bytes', () => {
   const tree = carveToMdast('ä\n\nb\n', { sections: false })
   assert.deepEqual(tree.children[1]!.position?.start, { line: 3, column: 1, offset: 3 })

@@ -8,6 +8,7 @@ const WS = '\\t\\n\\f\\r '
 const URL_LIST_SEPARATORS = new Map([
   ['srcset', new RegExp(`[,${WS}]+`)],
   ['imagesrcset', new RegExp(`[,${WS}]+`)],
+  ['background', new RegExp(`[${WS}]+`)],
   ['ping', new RegExp(`[${WS}]+`)],
   ['attributionsrc', new RegExp(`[${WS}]+`)],
 ])
@@ -27,26 +28,30 @@ function hasDeniedValueScheme(value: string, policy: UrlPolicy | undefined): boo
   return value.includes(':') && !isUrlAllowed(value, policy)
 }
 
+const MAX_CODE_POINT = 0x10ffff
+const STYLE_PATTERNS = ['-moz-binding', '@import', 'behavior:', 'expression(', 'image(', 'image-set(', 'src(', 'url(']
+
+// A CSS string may contain `/*`, so comments stay in the tested text, as in carve-js.
 function decodedStyleValue(value: string): string {
-  return value.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\\([0-9a-f]{1,6}\s?|[\s\S])/gi, (_m, esc: string) => {
-    if (/^[0-9a-f]/i.test(esc)) {
-      const cp = Number.parseInt(esc.trim(), 16)
-      return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
-    }
-    return esc
+  return value.replace(/\\(?:([0-9a-f]{1,6})[\t\n\f\r ]?|\n|([\s\S])|$)/gi, (_m, hex?: string, char?: string) => {
+    if (hex === undefined) return char ?? ''
+    const cp = Number.parseInt(hex, 16)
+    return cp === 0 || cp > MAX_CODE_POINT ? '\ufffd' : String.fromCodePoint(cp)
   })
 }
 
 function hasDangerousCss(value: string): boolean {
   const compact = decodedStyleValue(value).toLowerCase().replace(/\s+/g, '')
-  return ['expression(', 'url(', '@import', 'behavior:', '-moz-binding'].some((needle) => compact.includes(needle))
+  return STYLE_PATTERNS.some((pattern) => compact.includes(pattern))
 }
 
-function sanitizeAttrValue(name: string, value: string, policy: UrlPolicy | undefined): string {
+/** An authored value as it is written: empty when it fails the filter. The default deny list holds under every policy. */
+export function sanitizeAttrValue(name: string, value: string, policy: UrlPolicy | undefined): string {
   const n = name.toLowerCase()
-  if (hasDeniedValueScheme(value, policy)) return ''
+  const denied = (text: string) => hasDeniedValueScheme(text, undefined) || hasDeniedValueScheme(text, policy)
+  if (denied(value)) return ''
   const separator = URL_LIST_SEPARATORS.get(n)
-  if (separator && value.split(separator).some((token) => token !== '' && hasDeniedValueScheme(token, policy))) return ''
+  if (separator && value.split(separator).some(denied)) return ''
   if (n === 'style' && hasDangerousCss(value)) return ''
   return value
 }
@@ -105,7 +110,7 @@ export function attrList(attrs: Attrs | undefined, policy: UrlPolicy | undefined
     pairs.push([name, sanitizeAttrValue(name, value, policy)])
   }
   out.push(...withTextAlignDeclaration(pairs, opts.tag))
-  if (node?.lang !== undefined) out.push(['lang', node.lang])
+  if (node?.lang !== undefined) out.push(['lang', sanitizeAttrValue('lang', node.lang, undefined)])
   if (node?.dir !== undefined) out.push(['dir', node.dir])
   return out
 }
