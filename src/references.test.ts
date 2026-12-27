@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { render } from '@markup-carve/carve'
+import { parse, render } from '@markup-carve/carve'
 import { unified } from 'unified'
-import { carveParse, carveStringify, carveToMdast, mdastToCarve, type Options } from './index.js'
+import { carveParse, carveStringify, carveToMdast, mdastToCarve, toMdast, type Options } from './index.js'
 import { canonicalHtml, viaCarve, viaUnified } from './normalize.test.util.js'
 
 function assertSameHtml(source: string, options: Options = {}): void {
@@ -87,6 +87,11 @@ test('the position of a section stays in one file', () => {
     .filter((node) => node.type as string === 'carveSection').map((node) => [node.position?.start.line, node.position?.end.line, node.position?.end.offset])
   assert.deepEqual(ends('= Top\n\nx\n\n{{ p.crv }}\n\nAfter\n'), [[1, 3, 8], [5, 7, undefined]])
   assert.deepEqual(ends('{{ p.crv }}\n\n{{ p.crv }}\n'), [[5, 7, undefined], [5, 7, undefined]])
+  const tree = parse('= T\n\nx\n\ny\n', { positions: true })
+  const [foreign] = parse('\n\n\n\n\n\n\nz\n', { positions: true }).children
+  Object.assign(foreign!.pos!, { file: 'p.crv' })
+  tree.children[1] = { type: 'block_extension', name: 'e', children: [], fallback: [foreign as never], pos: tree.children[1]!.pos! } as never
+  assert.equal(toMdast(tree).children[0]!.position?.end.line, 5)
   assert.deepEqual(ends('= Top\n\n== Sub\n\nx\n'), [[1, 5, 16]])
 })
 

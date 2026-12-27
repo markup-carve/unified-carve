@@ -130,14 +130,14 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
       const id = headingId(block)
       const section = custom('carveSection', 'section', id === undefined ? [] : [['id', id]], [], block.pos, ctx)
       target().push(section)
-      extendSections(stack, section, fileOf(block))
+      extendSections(stack, block, ctx)
       stack.push({ level: block.level, node: section, file: fileOf(block) })
       section.children!.push(heading(block, ctx, true))
       continue
     }
     const nodes = topLevel(block, ctx)
     target().push(...nodes)
-    extendSections(stack, nodes[nodes.length - 1], fileOf(block))
+    if (nodes.length) extendSections(stack, block, ctx)
   }
 
   children.push(...footnoteDefinitions(ctx))
@@ -244,10 +244,17 @@ function captionLabel(caption: CaptionNode): string | undefined {
     const at = block.children.findIndex((child) => child.type === 'caption_number')
     const number = block.children[at]
     if (number?.type !== 'caption_number') continue
-    const label = plainText(block.children.slice(0, at), true).replace(/[ \t\n]+$/, '')
+    const label = trimLabel(plainText(block.children.slice(0, at), true))
     return number.n === undefined ? undefined : label === '' ? String(number.n) : `${label} ${number.n}`
   }
   return undefined
+}
+
+/** A no-break space stays, and a pattern would backtrack over every run of spaces. */
+function trimLabel(label: string): string {
+  let end = label.length
+  while (end > 0 && ' \t\n'.includes(label[end - 1]!)) end--
+  return label.slice(0, end)
 }
 
 function panelLetter(index: number): string {
@@ -327,9 +334,10 @@ function fileOf(block: TopLevel): string | undefined {
   return (block.pos as { file?: string } | undefined)?.file
 }
 
-/** Ends the open sections of the same file at `last`: a position cannot span two files. */
-function extendSections(open: ReadonlyArray<{ node: MdNode; file: string | undefined }>, last: MdNode | undefined, file: string | undefined): void {
-  const end = last?.position?.end
+/** Ends the open sections of the file of `block` with it: a position cannot span two files. */
+function extendSections(open: ReadonlyArray<{ node: MdNode; file: string | undefined }>, block: TopLevel, ctx: Context): void {
+  const end = toPosition(block.pos, ctx)?.end
+  const file = fileOf(block)
   if (!end) return
   for (const { node, file: own } of open) {
     // A file included twice starts over at its first line.
