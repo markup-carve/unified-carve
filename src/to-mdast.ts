@@ -62,7 +62,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string }
+  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string; carveBlankLine?: boolean }
   position?: Position
   [key: string]: unknown
 }
@@ -304,7 +304,7 @@ function frontmatter(node: FrontmatterNode, ctx: Context): MdNode {
   const data = node.attrs === undefined ? {} : { data: { carveAttrs: node.attrs } }
   // mdast-util-to-hast writes an unknown node with a `value` as text, so an empty one renders nothing.
   const content = node.format === 'yaml' || node.format === 'toml' ? { type: node.format, value: source } : { type: 'carveMetadata', format: node.format, source, value: '' }
-  return withPosition({ ...content, ...data }, node.pos, ctx)
+  return withPosition(withBlankLine({ ...content, ...data }, node.value), node.pos, ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -514,7 +514,7 @@ function convertBlock(block: Block, ctx: Context): MdNode[] {
     case 'raw_block':
       if (block.format !== 'html') return []
       if (ctx.rawHtml) return [withPosition({ type: 'html', value: rawSource(block.value) }, block.pos, ctx)]
-      return [withPosition({ type: 'code', lang: 'html', meta: null, value: trimNewline(clean(block.value)) }, block.pos, ctx)]
+      return [withPosition(withBlankLine({ type: 'code', lang: 'html', meta: null, value: trimNewline(clean(block.value)) }, block.value), block.pos, ctx)]
     case 'block_extension':
       return convertBlocks(block.fallback.length ? block.fallback : block.children, ctx)
     case 'leaf_extension': {
@@ -552,6 +552,12 @@ function unresolvedIncludeBlocks(block: IncludeNode, ctx: Context): MdNode[] {
   return label === '' ? [directive] : [directive, { type: 'paragraph', children: [text(label, caption?.pos, ctx)] }]
 }
 
+/** mdast has one empty value for no line and for one blank line; `fromMdast` reads which it was. */
+function withBlankLine(node: MdNode, source: string): MdNode {
+  if (source === '\n') node.data = { ...node.data, carveBlankLine: true }
+  return node
+}
+
 function codeBlock(block: Extract<Block, { type: 'code_block' }>, ctx: Context, ownAttrs: boolean): MdNode {
   const node: MdNode = {
     type: 'code',
@@ -569,9 +575,7 @@ function codeBlock(block: Extract<Block, { type: 'code_block' }>, ctx: Context, 
   }
   if (ownAttrs && hasKey(block.attrs, 'title')) node.data!.carveOwnTitle = true
   if (block.groupLabel !== undefined) node.data = { ...node.data, carveGroupLabel: block.groupLabel }
-  // mdast has one empty value for no line and for one blank line, which mdast-util-to-hast writes as no line.
-  if (block.value === '\n') node.data = { ...node.data, hChildren: [{ type: 'text', value: '\n' }] }
-  return withPosition(node, block.pos, ctx)
+  return withPosition(withBlankLine(node, block.value), block.pos, ctx)
 }
 
 function list(block: Extract<Block, { type: 'list' }>, ctx: Context): MdNode {

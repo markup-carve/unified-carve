@@ -131,7 +131,9 @@ function isRenamed(name: string): boolean {
 
 /** Node data for an attribute list; names hast cannot write stay in `carveAttrs` for `fromMdast`. */
 export function toData(list: AttrList): { hProperties: Properties; carveAttrs?: Attrs } {
-  const renamed = list.filter(([name]) => isRenamed(name))
+  const seen = new Set<string>()
+  // The first of two equal names wins, as in `toProperties`.
+  const renamed = list.filter(([name]) => isRenamed(name) && !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()))
   if (!renamed.length) return { hProperties: toProperties(list) }
   return { hProperties: toProperties(list.filter(([name]) => !isRenamed(name))), carveAttrs: { keyValues: renamed } }
 }

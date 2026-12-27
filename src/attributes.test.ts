@@ -77,9 +77,25 @@ test('a code block keeps its title, group label and blank content', () => {
     '```js\n\n```\n',
     '```\n\n\n```\n',
     '{title=Main}\n```js\nx\n```\n',
+    '---\n\n---\n',
+    '---\n---\n',
+    '---json\n\n---\n',
+    '[x]{class="foo\u00a0bar"}\n',
   ]) assert.equal(roundTrip(source), source)
-  assert.equal(viaUnified('```js\n\n```\n'), '<pre><code class="language-js">\n</code></pre>')
+  assert.equal(roundTrip('```=html\n\n```\n'), '```html\n\n```\n')
   assert.equal(viaUnified('```js\n```\n'), '<pre><code class="language-js"></code></pre>')
+})
+
+test('an edited blank code block shows the edit', () => {
+  const tree = carveToMdast('```js\n\n```\n')
+  assert.ok(tree.children[0]?.type === 'code')
+  tree.children[0].value = 'NEW'
+  assert.equal(mdastToCarve(tree), '```js\nNEW\n```\n')
+  assert.equal(tree.children[0].data !== undefined && 'hChildren' in tree.children[0].data, false)
+})
+
+test('a renamed attribute on an image and its paragraph is written once', () => {
+  assert.match(roundTrip('{htmlFor=outer}\n![a](s){htmlFor=inner}\n'), /htmlFor=inner/)
 })
 
 test('a changed code title is written once', () => {

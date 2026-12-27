@@ -38,7 +38,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string; hChildren?: unknown[] }
+  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string; carveBlankLine?: boolean }
   position?: Position
   [key: string]: unknown
 }
@@ -297,12 +297,12 @@ function isFrontmatter(node: MdNode): boolean {
 
 function frontmatter(node: MdNode): TopLevel {
   const [format, value] = node.type === 'carveMetadata' ? [String(node['format']), String(node['source'] ?? '')] : [node.type, node.value ?? '']
-  return withAttrs({ type: 'frontmatter', format, value: withLineFeed(value) }, node.data?.carveAttrs)
+  return withAttrs({ type: 'frontmatter', format, value: withLineFeed(value, node) }, node.data?.carveAttrs)
 }
 
-/** The lines of `value`, of which an empty one has none. */
-function withLineFeed(value: string): string {
-  return value === '' ? '' : `${value}\n`
+/** The lines of `value`; an empty one has none, unless the source held one blank line. */
+function withLineFeed(value: string, node: MdNode): string {
+  return value === '' && !node.data?.carveBlankLine ? '' : `${value}\n`
 }
 
 function heading(node: MdNode, sectionId: string | undefined, ctx: Context): Block {
@@ -322,7 +322,7 @@ function codeBlock(node: MdNode, caption?: CaptionNode, figureAttrs?: Attrs): Bl
   const attrs = figureAttrs ?? attrsOf(node, { classes: lang === undefined ? [] : [`language-${lang}`], keys: meta === undefined || node.data?.carveOwnTitle ? [] : ['title'] })
   return withAttrs({
     type: 'code_block',
-    value: node.value || !node.data?.hChildren ? withLineFeed(node.value ?? '') : '\n',
+    value: withLineFeed(node.value ?? '', node),
     ...(lang === undefined ? {} : { syntax: lang }),
     ...(meta === undefined ? {} : { title: [{ type: 'text', value: meta }] }),
     ...(node.data?.carveGroupLabel === undefined ? {} : { groupLabel: node.data.carveGroupLabel }),
