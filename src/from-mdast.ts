@@ -152,7 +152,7 @@ function attrsOf(node: MdNode, opts: AttrOptions = {}): Attrs | undefined {
       continue
     }
     if (property === 'className') {
-      const classes = (value as unknown[]).map(String).filter((name) => !(opts.classes ?? []).includes(name))
+      const classes = classList(value).filter((name) => !(opts.classes ?? []).includes(name))
       if (classes.length) out.classes = classes
       continue
     }
@@ -171,8 +171,12 @@ function prop(node: MdNode, name: string): string | undefined {
 }
 
 function hasClass(node: MdNode, name: string): boolean {
-  const value = node.data?.hProperties?.['className']
-  return Array.isArray(value) && value.includes(name)
+  return classList(node.data?.hProperties?.['className']).includes(name)
+}
+
+/** hast classes are a list, but a plugin may set one string. */
+function classList(value: unknown): string[] {
+  return (Array.isArray(value) ? value : [value ?? '']).flatMap((entry) => String(entry).split(/\s+/)).filter(Boolean)
 }
 
 /** Adds an attribute-less field only when it has a value, so the tree carries no `undefined` members. */
@@ -648,14 +652,19 @@ const WRAPPERS: Record<string, 'underline' | 'superscript' | 'subscript' | 'high
 function inline(node: MdNode, ctx: Context): Inline[] {
   const children = () => inlines(node.children, ctx)
   const title = typeof node['title'] === 'string' ? { tooltip: node['title'] } : {}
+  // An empty pair of marks writes nothing, so its attributes would become text.
+  const wrapped = (type: 'emphasis' | 'strong' | 'strike' | (typeof WRAPPERS)[string], attrs: Attrs | undefined): Inline => {
+    const content = children()
+    return withAttrs({ type, children: content.length || !attrs ? content : [{ type: 'comment', form: 'braced', value: '' }] }, attrs)
+  }
   switch (node.type) {
     case 'text':
       return text(node.value ?? '')
     case 'emphasis':
     case 'strong':
-      return [withAttrs({ type: node.type, children: children() }, attrsOf(node))]
+      return [wrapped(node.type, attrsOf(node))]
     case 'delete':
-      return [withAttrs({ type: 'strike', children: children() }, attrsOf(node))]
+      return [wrapped('strike', attrsOf(node))]
     case 'inlineCode':
       return [withAttrs({ type: 'code', value: node.value ?? '' }, attrsOf(node))]
     case 'break':
@@ -704,7 +713,7 @@ function inline(node: MdNode, ctx: Context): Inline[] {
     default: {
       const wrapper = WRAPPERS[node.type]
       const revisionKeys = wrapper === 'insert' || wrapper === 'delete' ? ['author'] : []
-      if (wrapper) return [withAttrs({ type: wrapper, children: children() }, attrsOf(node, { revisionKeys }))]
+      if (wrapper) return [wrapped(wrapper, attrsOf(node, { revisionKeys }))]
       unmapped(node, ctx)
       return node.children ? children() : []
     }

@@ -80,6 +80,8 @@ interface Context {
   /** The mdast identifier of each footnote key; no two are equal in the case folding of mdast-util-to-hast. */
   footnoteIds: Map<string, string>
   footnoteFolds: Set<string>
+  /** The next number to try for each taken identifier. */
+  footnoteSuffixes: Map<string, number>
   footnoteOrder: Set<string>
   inlineNotes: Map<string, Inline[]>
   /** The generated text of a cross-reference to each heading id (C2-H-096). */
@@ -122,6 +124,7 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
     footnoteDefs: new Map(),
     footnoteIds: new Map(),
     footnoteFolds: new Set(),
+    footnoteSuffixes: new Map(),
     footnoteOrder: new Set(),
     inlineNotes: new Map(),
     headings: new Map(),
@@ -1083,9 +1086,12 @@ function foldFootnoteId(identifier: string): string {
 }
 
 function freeFootnoteId(base: string, ctx: Context): string {
+  const fold = foldFootnoteId(base)
   let identifier = base
-  // One hyphen before the number would read as a second reference to `base` in the ids the host generates.
-  for (let suffix = 2; ctx.footnoteFolds.has(foldFootnoteId(identifier)); suffix++) identifier = `${base}--${suffix}`
+  let suffix = ctx.footnoteSuffixes.get(fold) ?? 2
+  // A final number would read as a repeated reference in the ids the host generates, `n-2` for the second one to `n`.
+  while (ctx.footnoteFolds.has(foldFootnoteId(identifier))) identifier = `${base}-${suffix++}_`
+  ctx.footnoteSuffixes.set(fold, suffix)
   ctx.footnoteFolds.add(foldFootnoteId(identifier))
   return identifier
 }
