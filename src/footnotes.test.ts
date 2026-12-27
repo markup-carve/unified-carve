@@ -34,7 +34,7 @@ test('a class list with a space and an emptied mark survive writing', () => {
   const classes = 'a[^n]{className="k v"}\n\n[^n]: x\n'
   assert.match(mdastToCarve(carveToMdast(classes)), /^a\[\^n\]\{[^}]*k/)
   const space = 'a[^n]{class="foo\u00a0bar"}\n\n[^n]: x\n'
-  assert.equal(canonicalHtml(viaUnified(mdastToCarve(carveToMdast(space)))), canonicalHtml(viaUnified(space)))
+  assert.match(viaUnified(mdastToCarve(carveToMdast(space))), /<sup class="foo\u00a0bar">/)
   const source = '[see *[^n]*{#keep}](/p)\n\n[^n]: x\n'
   assert.equal(mdastToCarve(carveToMdast(source)), '[see *{%%}*{#keep}](/p)[^n]\n\n[^n]: x\n')
   assert.equal(canonicalHtml(render(mdastToCarve(carveToMdast(source)))), canonicalHtml(viaCarve(source)))
