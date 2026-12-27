@@ -48,6 +48,12 @@ carve-js renders. Source positions are kept wherever the Carve AST has them.
 A column counts UTF-16 code units, as the offset does; in an included file it
 counts code points.
 
+What neither mdast nor hast can hold stays in `data` for `fromMdast`:
+`carveAttrs` (the attributes of a metadata block, and authored names such as
+`className` that hast would write as another attribute, which are not
+rendered), `carveGroupLabel` (the `[label]` of a code fence) and `carveOwnTitle`
+(a code block whose `title` attribute was authored beside the fence title).
+
 | Carve node                                           | mdast node                                                                       |
 | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `heading`                                            | `heading`                                                                        |
@@ -68,6 +74,7 @@ counts code points.
 | `raw_inline`, `raw_block` for `html` with `rawHtml`  | `html`                                                                           |
 | `link_reference_definition`                          | `definition`                                                                     |
 | `frontmatter` (`yaml`, `toml`)                       | `yaml`, `toml`                                                                   |
+| other `frontmatter`                                  | `carveMetadata` (`format`, `source`), which renders nothing                      |
 | `text`, `smart_punctuation`, `non_breaking_space`, `soft_break`, `caption_number`, `citation_group` | `text` |
 | `math`                                               | `inlineMath`, rendered as carve-js's `span.math`                                 |
 | `underline`, `superscript`, `subscript`, `highlight` | `carveUnderline`, `carveSuperscript`, `carveSubscript`, `carveHighlight`         |

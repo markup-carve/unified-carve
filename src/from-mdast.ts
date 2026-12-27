@@ -38,7 +38,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string }
+  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string; hChildren?: unknown[] }
   position?: Position
   [key: string]: unknown
 }
@@ -140,11 +140,10 @@ function unmapped(node: MdNode, ctx: Context): void {
 
 /** hast properties back to Carve attributes, without what the renderer adds itself. */
 function attrsOf(node: MdNode, opts: AttrOptions = {}): Attrs | undefined {
-  const props = node.data?.hProperties
-  if (!props) return undefined
+  const props = node.data?.hProperties ?? {}
   const out: Attrs = {}
   const dropped = new Set((opts.keys ?? []).map((key) => key.toLowerCase()))
-  const keyValues: Array<[string, string]> = []
+  const keyValues: Array<[string, string]> = [...(node.data?.carveAttrs?.keyValues ?? [])]
   for (const [property, value] of Object.entries(props)) {
     if (value === undefined || value === null || value === false) continue
     if (property === 'id') {
@@ -293,11 +292,17 @@ function section(node: MdNode, ctx: Context): Block[] {
 }
 
 function isFrontmatter(node: MdNode): boolean {
-  return node.type === 'yaml' || node.type === 'toml'
+  return node.type === 'yaml' || node.type === 'toml' || node.type === 'carveMetadata'
 }
 
 function frontmatter(node: MdNode): TopLevel {
-  return { type: 'frontmatter', format: node.type as 'yaml' | 'toml', value: `${node.value ?? ''}\n` }
+  const [format, value] = node.type === 'carveMetadata' ? [String(node['format']), String(node['source'] ?? '')] : [node.type, node.value ?? '']
+  return withAttrs({ type: 'frontmatter', format, value: withLineFeed(value) }, node.data?.carveAttrs)
+}
+
+/** The lines of `value`, of which an empty one has none. */
+function withLineFeed(value: string): string {
+  return value === '' ? '' : `${value}\n`
 }
 
 function heading(node: MdNode, sectionId: string | undefined, ctx: Context): Block {
@@ -314,12 +319,13 @@ function heading(node: MdNode, sectionId: string | undefined, ctx: Context): Blo
 function codeBlock(node: MdNode, caption?: CaptionNode, figureAttrs?: Attrs): Block {
   const lang = typeof node['lang'] === 'string' ? node['lang'] : undefined
   const meta = typeof node['meta'] === 'string' ? node['meta'] : undefined
-  const attrs = figureAttrs ?? attrsOf(node, { classes: lang === undefined ? [] : [`language-${lang}`], keys: meta === undefined ? [] : ['title'] })
+  const attrs = figureAttrs ?? attrsOf(node, { classes: lang === undefined ? [] : [`language-${lang}`], keys: meta === undefined || node.data?.carveOwnTitle ? [] : ['title'] })
   return withAttrs({
     type: 'code_block',
-    value: `${node.value ?? ''}\n`,
+    value: node.value || !node.data?.hChildren ? withLineFeed(node.value ?? '') : '\n',
     ...(lang === undefined ? {} : { syntax: lang }),
     ...(meta === undefined ? {} : { title: [{ type: 'text', value: meta }] }),
+    ...(node.data?.carveGroupLabel === undefined ? {} : { groupLabel: node.data.carveGroupLabel }),
     ...(caption === undefined ? {} : { caption }),
   }, attrs) as Block
 }
@@ -421,7 +427,7 @@ function flowOrParagraph(nodes: MdNode[] | undefined, ctx: Context): Block[] {
 }
 
 const FLOW_TYPES = new Set([
-  'paragraph', 'heading', 'thematicBreak', 'blockquote', 'list', 'table', 'code', 'math', 'definition', 'footnoteDefinition', 'yaml', 'toml',
+  'paragraph', 'heading', 'thematicBreak', 'blockquote', 'list', 'table', 'code', 'math', 'definition', 'footnoteDefinition', 'yaml', 'toml', 'carveMetadata',
   'carveSection', 'carveAdmonition', 'carveDirective', 'carveDiv', 'carveLineBlock', 'carveLeafExtension', 'carveDefinitionList', 'carveFigure', 'carveFigureGroup', 'carveTable',
 ])
 
@@ -730,28 +736,38 @@ function referenceForm(node: MdNode, label: string | undefined): 'full' | 'colla
   return (form === 'collapsed' || form === 'shortcut') && label === node['identifier'] ? form : 'full'
 }
 
+function semanticRank(node: MdNode | undefined): number {
+  return node?.type === 'carveSpan' ? SEMANTIC_SPAN_ORDER.indexOf(node.data?.hName ?? 'span') : -1
+}
+
+/** The attribute that holds the value of a semantic element, as `title` does on `abbr`. */
+function valueAttribute(node: MdNode): string | undefined {
+  return SEMANTIC_VALUE_ATTRIBUTE[node.data?.hName ?? '']
+}
+
+/** The element `outer` holds alone, if one span writes both: a lower key with nothing but its value. */
+function foldedInto(outer: MdNode): MdNode | undefined {
+  const [only, ...more] = outer.children ?? []
+  if (more.length || only === undefined || semanticRank(only) === -1 || semanticRank(only) >= semanticRank(outer)) return undefined
+  const mapsTo = valueAttribute(only)
+  return attrsOf(only, { keys: mapsTo === undefined ? [] : [mapsTo] }) === undefined ? only : undefined
+}
+
 /** `abbr`, `time` and `kbd` spans nest one element per key; they fold back into one span. */
 function semanticSpan(node: MdNode, ctx: Context): Inline {
   const keys: Array<[string, string]> = []
-  let current = node
-  let outer: MdNode | undefined
-  for (;;) {
-    const name = current.data?.hName ?? 'span'
-    if (!SEMANTIC_SPAN_ORDER.includes(name)) break
-    outer ??= current
-    const mapsTo = SEMANTIC_VALUE_ATTRIBUTE[name]
-    keys.unshift([name, mapsTo === undefined ? '' : (prop(current, find(html, mapsTo).property) ?? '')])
-    const [only, ...more] = current.children ?? []
-    if (more.length || only?.type !== 'carveSpan' || !SEMANTIC_SPAN_ORDER.includes(only.data?.hName ?? 'span')) {
-      current = { type: 'carveSpan', children: current.children ?? [] }
-      break
-    }
-    current = only
+  let content = node
+  for (let current = semanticRank(node) === -1 ? undefined : node; current !== undefined; current = foldedInto(current)) {
+    const mapsTo = valueAttribute(current)
+    keys.unshift([current.data!.hName!, mapsTo === undefined ? '' : (prop(current, find(html, mapsTo).property) ?? '')])
+    content = current
   }
-  if (outer === undefined) return withAttrs({ type: 'span', children: inlines(node.children, ctx) }, attrsOf(node))
-  const riding = attrsOf(outer, { keys: Object.values(SEMANTIC_VALUE_ATTRIBUTE) })
-  const keyValues = [...keys, ...(riding?.keyValues ?? [])]
-  return { type: 'span', children: inlines(current.children, ctx), attrs: { ...riding, keyValues } }
+  const ownValue = valueAttribute(node)
+  const riding = attrsOf(node, { keys: ownValue === undefined ? [] : [ownValue] })
+  // A lower-case semantic key would change the element; its source had another case.
+  const plainKeys = (riding?.keyValues ?? []).map(([key, value]): [string, string] => [SEMANTIC_SPAN_ORDER.includes(key) ? key.toUpperCase() : key, value])
+  const keyValues = [...keys, ...plainKeys]
+  return withAttrs({ type: 'span' as const, children: inlines(content.children, ctx) }, keyValues.length ? { ...riding, keyValues } : riding)
 }
 
 function ruby(node: MdNode, ctx: Context): Inline {
