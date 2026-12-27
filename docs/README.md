@@ -1,8 +1,8 @@
 # unified-carve API and behavior
 
-`carveParse` converts Carve source to mdast, so a Carve document can pass through remark and rehype plugins. `carveStringify` writes mdast back as Carve. Parsing uses the Carve 0.2 engine, [`@markup-carve/carve`](https://github.com/markup-carve/carve-js). The plugin converts the engine's resolved tree (AST contract 2.0) to mdast without rendering HTML first.
+`carveParse` converts Carve source to mdast, so a Carve document can pass through remark and rehype plugins. `carveStringify` writes mdast back as Carve. Parsing uses the Carve 0.2 engine, [`@markup-carve/carve`](https://github.com/markup-carve/carve-js). The plugin converts the engine's resolved tree (AST contract 3.0) to mdast without rendering HTML first.
 
-The `main` branch targets Carve 0.2. The engine has no 0.2 npm release yet, so `package.json` pins a carve-js `main` commit; npm builds it from Git on install. This package is not published to npm yet.
+The `main` branch targets Carve 0.2. `package.json` pins an exact npm release of the engine. This package is not published to npm yet.
 
 ## Parsing
 
@@ -175,6 +175,7 @@ npm test
 npm run typecheck
 ```
 
-`npm test` runs the compiled tests in `dist`. The demo fixture in
-`test/fixtures/demo.crv` is a copy of the Carve feature demo.
+`npm test` runs `src/*.test.ts` through tsx. The packaging test reads `dist`,
+so build first. The demo fixture in `test/fixtures/demo.crv` is a copy of the
+Carve feature demo.
 
