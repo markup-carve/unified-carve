@@ -1,5 +1,7 @@
 import {
   parse,
+  parseWithDiagnostics,
+  positionOf,
   renderWithDocumentTransforms,
   type Attrs,
   type Block,
@@ -7,6 +9,7 @@ import {
   type DocumentNode,
   type Inline,
   type IncludeConfig,
+  type IncludeNode,
   type IncludeResolver,
   type Position as CarvePosition,
   type TableCellNode,
@@ -17,6 +20,7 @@ import {
 import type { Properties } from 'hast'
 import type { Root } from 'mdast'
 import type { Position } from 'unist'
+import { includeSource, plainText } from './plain-text.js'
 import { attrList, hasKey, sanitizeAttrValue, sanitizeUrl, toProperties, type AttrList, type AttrOptions } from './attrs.js'
 
 export interface ToMdastOptions {
@@ -53,7 +57,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean }
+  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode }
   position?: Position
   [key: string]: unknown
 }
@@ -69,7 +73,12 @@ interface Context {
   footnoteDefs: Map<string, Block[]>
   footnoteOrder: string[]
   inlineNotes: Map<string, Inline[]>
-  headings: Map<string, Inline[]>
+  /** The generated text of a cross-reference to each heading id (C2-H-096). */
+  headings: Map<string, string>
+  /** The same for each id of a numbered caption, such as `Figure 1`. */
+  captions: Map<string, string>
+  /** Every id of the tree, which a generated one must not repeat (C2-H-156). */
+  ids: Set<string>
   linkTitles: Map<string, string>
   linkAttrs: Map<string, Attrs>
 }
@@ -105,6 +114,8 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
     footnoteOrder: [],
     inlineNotes: new Map(),
     headings: new Map(),
+    captions: new Map(),
+    ids: new Set(),
     linkTitles: new Map(),
     linkAttrs: new Map(),
   }
@@ -113,7 +124,7 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
   const children: MdNode[] = []
   const stack: Array<{ level: number; node: MdNode }> = []
   const target = () => (stack.length ? stack[stack.length - 1]!.node.children! : children)
-  for (const block of doc.children) {
+  for (const block of flattenIncludes(doc.children)) {
     if (block.type === 'heading' && ctx.sections) {
       while (stack.length && stack[stack.length - 1]!.level >= block.level) extendPosition(stack.pop()!.node)
       const id = headingId(block)
@@ -133,8 +144,33 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
 
 /** Parse Carve source with carve-js and convert it to mdast. */
 export function carveToMdast(source: string, options: ToMdastOptions = {}): Root {
-  const includes = options.includes === undefined ? {} : { includes: options.includes }
-  return toMdast(parse(source, { positions: true, ...includes }), { ...options, source })
+  return toMdast(parse(source, parseOptions(options)), { ...options, source })
+}
+
+/** What the engine reports about an include, at the directive in the main source. */
+export interface IncludeMessage {
+  code: string
+  message: string
+  place: { line: number; column: number } | undefined
+}
+
+/** `carveToMdast` with what the engine reports about includes. */
+export function carveToMdastWithIncludeMessages(source: string, options: ToMdastOptions = {}): { root: Root; messages: IncludeMessage[] } {
+  const { tree, diagnostics } = parseWithDiagnostics(source, parseOptions(options))
+  const messages = diagnostics.filter((entry) => entry.code.startsWith('include-')).map((entry) => {
+    const range = entry.file === undefined ? entry.range : entry.includedBy?.[0]?.range
+    return { code: entry.code, message: entry.message, place: range && positionOf(source, range.startOffset) }
+  })
+  return { root: toMdast(tree, { ...options, source }), messages }
+}
+
+function parseOptions(options: ToMdastOptions): { positions: true; includes?: IncludeConfig | IncludeResolver } {
+  return { positions: true, ...(options.includes === undefined ? {} : { includes: options.includes }) }
+}
+
+/** C2-H-026: a heading of an expanded include opens and closes the sections of the document. */
+function flattenIncludes(nodes: readonly TopLevel[]): TopLevel[] {
+  return nodes.flatMap((node) => node.type === 'include' && node.children ? flattenIncludes(node.children) : [node])
 }
 
 /**
@@ -169,12 +205,52 @@ function collectTargets(nodes: readonly unknown[], ctx: Context): void {
     }
     if (node.type === 'heading') {
       const id = headingId(node as unknown as Extract<Block, { type: 'heading' }>)
-      if (id !== undefined && !ctx.headings.has(id)) ctx.headings.set(id, node['children'] as Inline[])
+      if (id !== undefined && !ctx.headings.has(id)) ctx.headings.set(id, plainText(node['children'] as Inline[]))
+      if (id !== undefined) ctx.ids.add(id)
+    }
+    const id = (node['attrs'] as Attrs | undefined)?.id
+    if (id !== undefined) ctx.ids.add(id)
+    const caption = node['caption'] as CaptionNode | undefined
+    if (caption) {
+      collectCaption(node as unknown as Block, caption, ctx)
+      collectTargets(caption.children, ctx)
     }
     for (const value of Object.values(node)) {
       if (Array.isArray(value)) collectTargets(value, ctx)
     }
   }
+}
+
+/** The caption label and number a cross-reference to the captioned block shows, with a letter for each panel of a figure group. */
+function collectCaption(host: Block, caption: CaptionNode, ctx: Context): void {
+  const label = captionLabel(caption)
+  if (label === undefined) return
+  const add = (node: Block, text: string) => {
+    const id = node.attrs?.id
+    if (id !== undefined && !ctx.captions.has(id)) ctx.captions.set(id, text)
+  }
+  add(host, label)
+  if (host.type !== 'figure_group') return
+  const panels = host.children.filter((child) => child.type !== 'figure_group' && (child.type === 'table' || ('caption' in child && child.caption !== undefined)))
+  panels.forEach((panel, index) => add(panel, `${label}${panelLetter(index)}`))
+}
+
+function captionLabel(caption: CaptionNode): string | undefined {
+  for (const block of caption.children) {
+    if (block.type !== 'paragraph' && block.type !== 'heading') continue
+    const at = block.children.findIndex((child) => child.type === 'caption_number')
+    const number = block.children[at]
+    if (number?.type !== 'caption_number') continue
+    const label = plainText(block.children.slice(0, at), true).trimEnd()
+    return number.n === undefined ? undefined : label === '' ? String(number.n) : `${label} ${number.n}`
+  }
+  return undefined
+}
+
+function panelLetter(index: number): string {
+  let out = ''
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) out = String.fromCharCode(97 + ((n - 1) % 26)) + out
+  return out
 }
 
 function headingId(block: Extract<Block, { type: 'heading' }>): string | undefined {
@@ -390,7 +466,7 @@ function convertBlock(block: Block, ctx: Context): MdNode[] {
     case 'figure_group':
       return [figureGroup(block, ctx)]
     case 'include':
-      return block.children ? block.children.flatMap((child) => topLevel(child, ctx)) : []
+      return block.children ? block.children.flatMap((child) => topLevel(child, ctx)) : unresolvedIncludeBlocks(block, ctx)
     case 'raw_block':
       if (block.format !== 'html') return []
       if (ctx.rawHtml) return [withPosition({ type: 'html', value: rawSource(block.value) }, block.pos, ctx)]
@@ -417,12 +493,19 @@ function trimNewline(value: string): string {
   return value.endsWith('\n') ? value.slice(0, -1) : value
 }
 
-function plainText(nodes: readonly Inline[]): string {
-  return nodes.map((node) => {
-    if ('value' in node && typeof node.value === 'string' && node.type !== 'comment') return node.value
-    if ('children' in node && Array.isArray(node.children)) return plainText(node.children as Inline[])
-    return ''
-  }).join('')
+/** C2-H-133: an include that was not expanded shows its directive, and keeps the node for `fromMdast`. */
+function unresolvedInclude(block: IncludeNode, ctx: Context): MdNode {
+  const { pos, caption, ...include } = block
+  const node = text(includeSource(block), pos, ctx)
+  node.data = { carveInclude: include }
+  return node
+}
+
+function unresolvedIncludeBlocks(block: IncludeNode, ctx: Context): MdNode[] {
+  const directive = withPosition({ type: 'paragraph', children: [unresolvedInclude(block, ctx)] }, block.pos, ctx)
+  const caption = block.caption?.children[0]
+  const label = caption?.type === 'paragraph' ? plainText(caption.children) : ''
+  return label === '' ? [directive] : [directive, { type: 'paragraph', children: [text(label, caption?.pos, ctx)] }]
 }
 
 function codeBlock(block: Extract<Block, { type: 'code_block' }>, ctx: Context, ownAttrs: boolean): MdNode {
@@ -494,7 +577,7 @@ function admonition(block: Extract<Block, { type: 'admonition' }>, ctx: Context)
   const accessible: AttrList = []
   if (!authoredName) {
     if (block.title !== undefined) {
-      titleId = `adm-${++ctx.admonitionCount}`
+      titleId = freeId(`adm-${++ctx.admonitionCount}`, ctx)
       accessible.push(['aria-labelledby', titleId])
     } else if (ADMONITION_LABELS[block.kind]) {
       accessible.push(['aria-label', ADMONITION_LABELS[block.kind]!])
@@ -505,6 +588,13 @@ function admonition(block: Extract<Block, { type: 'admonition' }>, ctx: Context)
   const node = custom('carveAdmonition', 'aside', props, children, block.pos, ctx)
   node['kind'] = block.kind
   return node
+}
+
+function freeId(base: string, ctx: Context): string {
+  let id = base
+  for (let suffix = 2; ctx.ids.has(id); suffix++) id = `${base}-${suffix}`
+  ctx.ids.add(id)
+  return id
 }
 
 function lineBlock(block: Extract<Block, { type: 'line_block' }>, ctx: Context): MdNode {
@@ -544,13 +634,18 @@ function definitionList(block: Extract<Block, { type: 'definition_list' }>, ctx:
     if (child.type === 'definition_term') {
       children.push(custom('carveDefinitionTerm', 'dt', attrs(child, ctx), inlines(child.children, ctx), child.pos, ctx))
     } else if (child.type === 'definition_description') {
-      const visible = child.children.filter((node) => node.type !== 'comment')
-      const only = visible.length === 1 ? visible[0] : undefined
-      const body = only?.type === 'paragraph' && only.caption === undefined ? inlines(only.children, ctx) : convertBlocks(child.children, ctx)
-      children.push(custom('carveDefinitionDescription', 'dd', attrs(child, ctx), body, child.pos, ctx))
+      children.push(custom('carveDefinitionDescription', 'dd', attrs(child, ctx), descriptionContent(child.children, ctx), child.pos, ctx))
     }
   }
   return custom('carveDefinitionList', 'dl', attrs(block, ctx), children, block.pos, ctx)
+}
+
+function descriptionContent(blocks: readonly Block[], ctx: Context): MdNode[] {
+  const visible = blocks.filter((node) => node.type !== 'comment')
+  const only = visible.length === 1 ? visible[0] : undefined
+  if (only?.type === 'paragraph' && only.caption === undefined) return inlines(only.children, ctx)
+  if (only?.type === 'include' && !only.children && !only.caption) return [unresolvedInclude(only, ctx)]
+  return convertBlocks(blocks, ctx)
 }
 
 function figureGroup(block: Extract<Block, { type: 'figure_group' }>, ctx: Context): MdNode {
@@ -828,11 +923,11 @@ function inline(node: Inline, ctx: Context): MdNode[] {
       return [link(node.href, null, [text(display, undefined, ctx)], attrs(node, ctx, { drop: ['href'] }), node.pos, ctx)]
     }
     case 'xref': {
-      const resolved = node.namespace === 'heading' ? ctx.headings.get(node.key) : undefined
-      if (node.href === undefined || resolved === undefined) return [text(`</#${node.key}>`, node.pos, ctx)]
-      if (ctx.insideLink) return inlines(resolved, ctx).map(stripPosition)
-      const children = within(ctx, 'insideLink', true, () => inlines(resolved, ctx).map(stripPosition))
-      return [link(node.href, null, children, attrs(node, ctx, { drop: ['href'] }), node.pos, ctx)]
+      const id = node.href?.slice(1)
+      const label = id === undefined ? undefined : ctx.headings.get(id) ?? ctx.captions.get(id)
+      if (node.href === undefined || label === undefined) return [text(`</#${node.key}>`, node.pos, ctx)]
+      if (ctx.insideLink) return [text(label, node.pos, ctx)]
+      return [link(node.href, null, [text(label, undefined, ctx)], attrs(node, ctx, { drop: ['href'] }), node.pos, ctx)]
     }
     case 'span':
       return [semanticSpan(node, ctx)]
@@ -913,12 +1008,6 @@ function inline(node: Inline, ctx: Context): MdNode[] {
     default:
       return []
   }
-}
-
-function stripPosition(node: MdNode): MdNode {
-  delete node.position
-  node.children?.forEach(stripPosition)
-  return node
 }
 
 function semanticSpan(node: Extract<Inline, { type: 'span' }>, ctx: Context): MdNode {
