@@ -27,11 +27,14 @@ test('footnote keys that differ only in case stay separate notes', () => {
 
 test('a renamed footnote identifier is no repeated reference to another key', () => {
   assertUniqueIds(viaUnified('a[^n-] b[^n-] c[^n] d[^N] e[^N]\n\n[^n-]: 1\n\n[^n]: 2\n\n[^N]: 3\n'))
+  assertUniqueIds(viaUnified('a[^n] b[^N] c[^N] d[^n-2_-2]\n\n[^n]: 1\n\n[^N]: 2\n\n[^n-2_-2]: 3\n'))
 })
 
 test('a class list with a space and an emptied mark survive writing', () => {
   const classes = 'a[^n]{className="k v"}\n\n[^n]: x\n'
   assert.match(mdastToCarve(carveToMdast(classes)), /^a\[\^n\]\{[^}]*k/)
+  const space = 'a[^n]{class="foo\u00a0bar"}\n\n[^n]: x\n'
+  assert.equal(canonicalHtml(viaUnified(mdastToCarve(carveToMdast(space)))), canonicalHtml(viaUnified(space)))
   const source = '[see *[^n]*{#keep}](/p)\n\n[^n]: x\n'
   assert.equal(mdastToCarve(carveToMdast(source)), '[see *{%%}*{#keep}](/p)[^n]\n\n[^n]: x\n')
   assert.equal(canonicalHtml(render(mdastToCarve(carveToMdast(source)))), canonicalHtml(viaCarve(source)))

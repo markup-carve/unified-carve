@@ -176,7 +176,7 @@ function hasClass(node: MdNode, name: string): boolean {
 
 /** hast classes are a list, but a plugin may set one string. */
 function classList(value: unknown): string[] {
-  return (Array.isArray(value) ? value : [value ?? '']).flatMap((entry) => String(entry).split(/\s+/)).filter(Boolean)
+  return (Array.isArray(value) ? value : [value ?? '']).flatMap((entry) => String(entry).split(/[\t\n\f\r ]+/)).filter(Boolean)
 }
 
 /** Adds an attribute-less field only when it has a value, so the tree carries no `undefined` members. */

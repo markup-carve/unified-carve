@@ -80,6 +80,8 @@ interface Context {
   /** The mdast identifier of each footnote key; no two are equal in the case folding of mdast-util-to-hast. */
   footnoteIds: Map<string, string>
   footnoteFolds: Set<string>
+  /** What a key ending in a number, `n-2`, would be a repeated reference to. */
+  footnoteRepeats: Set<string>
   /** The next number to try for each taken identifier. */
   footnoteSuffixes: Map<string, number>
   footnoteOrder: Set<string>
@@ -124,6 +126,7 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
     footnoteDefs: new Map(),
     footnoteIds: new Map(),
     footnoteFolds: new Set(),
+    footnoteRepeats: new Set(),
     footnoteSuffixes: new Map(),
     footnoteOrder: new Set(),
     inlineNotes: new Map(),
@@ -1090,7 +1093,8 @@ function freeFootnoteId(base: string, ctx: Context): string {
   let identifier = base
   let suffix = ctx.footnoteSuffixes.get(fold) ?? 2
   // A final number would read as a repeated reference in the ids the host generates, `n-2` for the second one to `n`.
-  while (ctx.footnoteFolds.has(foldFootnoteId(identifier))) identifier = `${base}-${suffix++}_`
+  const taken = (name: string): boolean => ctx.footnoteFolds.has(name) || (name !== fold && ctx.footnoteRepeats.has(name))
+  while (taken(foldFootnoteId(identifier))) identifier = `${base}-${suffix++}_`
   ctx.footnoteSuffixes.set(fold, suffix)
   ctx.footnoteFolds.add(foldFootnoteId(identifier))
   return identifier
@@ -1101,6 +1105,7 @@ function assignFootnoteIds(ctx: Context): void {
   const clashing: string[] = []
   for (const key of ctx.footnoteDefs.keys()) {
     const fold = foldFootnoteId(key)
+    ctx.footnoteRepeats.add(fold.replace(/-\d+$/, ''))
     if (ctx.footnoteFolds.has(fold)) {
       clashing.push(key)
       continue
