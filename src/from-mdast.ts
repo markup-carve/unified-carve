@@ -38,7 +38,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode }
+  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string }
   position?: Position
   [key: string]: unknown
 }
@@ -246,7 +246,7 @@ function block(node: MdNode, ctx: Context): Block[] {
         // C2-M-063: a note is never empty; one with no content holds the paragraph of `[^1]: {%%}`.
         const empty = body.every((child) => child.type === 'paragraph' && child.children.length === 0)
         const children: Block[] = empty ? [{ type: 'paragraph', children: [{ type: 'comment', form: 'braced', value: '' }] }] : body
-        ctx.definitions.push({ type: 'footnote', key: String(node['identifier']), namespace: 'footnote', children })
+        ctx.definitions.push({ type: 'footnote', key: footnoteKey(node), namespace: 'footnote', children })
       }
       return []
     case 'yaml':
@@ -665,15 +665,15 @@ function inline(node: MdNode, ctx: Context): Inline[] {
     case 'image':
       return [withAttrs({ type: 'image', src: String(node['url'] ?? ''), alt: String(node['alt'] ?? ''), ...title }, attrsOf(node))]
     case 'linkReference':
-      return [withAttrs({ type: 'link', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node), children: children() }, attrsOf(node))]
+      return [withAttrs({ type: 'link', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node, node.children?.every((child) => child.type === 'text') ? plain(node) : undefined), children: children() }, attrsOf(node))]
     case 'imageReference':
-      return [withAttrs({ type: 'image', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node), alt: String(node['alt'] ?? '') }, attrsOf(node))]
+      return [withAttrs({ type: 'image', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node, String(node['alt'] ?? '')), alt: String(node['alt'] ?? '') }, attrsOf(node))]
     case 'footnoteReference': {
       const identifier = String(node['identifier'])
       const note = ctx.inlineNotes.get(identifier)
-      if (note === undefined) return [{ type: 'footnote_ref', key: identifier, namespace: 'footnote' }]
+      if (note === undefined) return [withAttrs({ type: 'footnote_ref', key: footnoteKey(node), namespace: 'footnote' }, attrsOf(node))]
       const [paragraph] = note
-      return [{ type: 'inline_footnote', children: paragraph?.type === 'paragraph' ? inlines(paragraph.children, ctx) : [] }]
+      return [withAttrs({ type: 'inline_footnote', children: paragraph?.type === 'paragraph' ? inlines(paragraph.children, ctx) : [] }, attrsOf(node))]
     }
     case 'inlineMath':
       return [withAttrs({ type: 'math', display: hasClass(node, 'display'), value: node.value ?? '' }, attrsOf(node, { classes: ['math', 'inline', 'display'], keys: ['role'] }))]
@@ -711,9 +711,14 @@ function inline(node: MdNode, ctx: Context): Inline[] {
   }
 }
 
-function referenceForm(node: MdNode): 'full' | 'collapsed' | 'shortcut' {
+function footnoteKey(node: MdNode): string {
+  return node.data?.carveFootnoteKey ?? String(node['identifier'])
+}
+
+/** A Carve key is case-sensitive, so a collapsed or shortcut reference needs a label that is the key. */
+function referenceForm(node: MdNode, label: string | undefined): 'full' | 'collapsed' | 'shortcut' {
   const form = node['referenceType']
-  return form === 'collapsed' || form === 'shortcut' ? form : 'full'
+  return (form === 'collapsed' || form === 'shortcut') && label === node['identifier'] ? form : 'full'
 }
 
 /** `abbr`, `time` and `kbd` spans nest one element per key; they fold back into one span. */
