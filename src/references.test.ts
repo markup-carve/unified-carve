@@ -45,6 +45,8 @@ test('references to numbered captions', () => {
 })
 
 // C2-H-133
+test('a caption label keeps its no-break space', () => assertSameHtml('{#x}\n![a](/u)\n^ Fig.\u00a0#: f\n\n</#x>\n'))
+
 test('an include that is not expanded keeps its directive', () => {
   assertSameHtml('a\n\n{{ p.crv }}\n', files({ 'p.crv': 'x\n\n{{ p.crv }}\n' }))
   for (const options of [{}, files({})]) {
@@ -58,6 +60,10 @@ test('a changed include paragraph is written as text', () => {
   assert.ok(tree.children[0]?.type === 'paragraph' && tree.children[0].children[0]?.type === 'text')
   tree.children[0].children[0].value = 'replaced'
   assert.equal(mdastToCarve(tree), 'replaced\n')
+  const code = carveToMdast('{{ p.crv }}\n')
+  assert.ok(code.children[0]?.type === 'paragraph')
+  ;(code.children[0].children[0] as { type: string }).type = 'inlineCode'
+  assert.equal(mdastToCarve(code), '`{{ p.crv }}`\n')
 })
 
 test('include failures become file messages', () => {
@@ -74,6 +80,19 @@ test('headings of an include open and close sections', () => {
   const options = files({ 'child.crv': 'Lead.\n\n= Child\n\n{{ deep.crv }}\n', 'deep.crv': '== Deep\n' })
   assertSameHtml('= Parent\n\n{{ child.crv }}\n\nAfter\n', options)
   assert.equal(carveToMdast('= Parent\n\n{{ child.crv }}\n\nAfter\n', options).children.length, 2)
+})
+
+test('the position of a section stays in one file', () => {
+  const ends = (source: string) => carveToMdast(source, files({ 'p.crv': 'a\n\nb\n\n= Inc\n\nc\n' })).children
+    .filter((node) => node.type as string === 'carveSection').map((node) => [node.position?.start.line, node.position?.end.line, node.position?.end.offset])
+  assert.deepEqual(ends('= Top\n\nx\n\n{{ p.crv }}\n\nAfter\n'), [[1, 3, 8], [5, 7, undefined]])
+  assert.deepEqual(ends('{{ p.crv }}\n\n{{ p.crv }}\n'), [[5, 7, undefined], [5, 7, undefined]])
+  assert.deepEqual(ends('= Top\n\n== Sub\n\nx\n'), [[1, 5, 16]])
+})
+
+test('the id of an include is no target', () => {
+  assertSameHtml('{#adm-1}\n{{ p.crv }}\n\n::: note "One"\nx\n:::\n')
+  assertSameHtml('{#x}\n{{ p.crv }}\n^ Listing #: l\n\n{#x}\n![a](/u)\n^ Figure #: f\n\n</#x>\n')
 })
 
 // C2-H-156

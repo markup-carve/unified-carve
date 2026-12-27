@@ -261,7 +261,7 @@ function block(node: MdNode, ctx: Context): Block[] {
 
 /** The include that content consisting of its unchanged directive stands for. */
 function includeOf(nodes: MdNode[] | undefined): IncludeNode | undefined {
-  const include = nodes?.length === 1 ? nodes[0]!.data?.carveInclude : undefined
+  const include = nodes?.length === 1 && nodes[0]!.type === 'text' ? nodes[0]!.data?.carveInclude : undefined
   return include && nodes![0]!.value === includeSource(include) ? include : undefined
 }
 

@@ -122,21 +122,23 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
   collectTargets(doc.children, ctx)
 
   const children: MdNode[] = []
-  const stack: Array<{ level: number; node: MdNode }> = []
+  const stack: Array<{ level: number; node: MdNode; file: string | undefined }> = []
   const target = () => (stack.length ? stack[stack.length - 1]!.node.children! : children)
   for (const block of flattenIncludes(doc.children)) {
     if (block.type === 'heading' && ctx.sections) {
-      while (stack.length && stack[stack.length - 1]!.level >= block.level) extendPosition(stack.pop()!.node)
+      while (stack.length && stack[stack.length - 1]!.level >= block.level) stack.pop()
       const id = headingId(block)
       const section = custom('carveSection', 'section', id === undefined ? [] : [['id', id]], [], block.pos, ctx)
       target().push(section)
-      stack.push({ level: block.level, node: section })
+      extendSections(stack, section, fileOf(block))
+      stack.push({ level: block.level, node: section, file: fileOf(block) })
       section.children!.push(heading(block, ctx, true))
       continue
     }
-    target().push(...topLevel(block, ctx))
+    const nodes = topLevel(block, ctx)
+    target().push(...nodes)
+    extendSections(stack, nodes[nodes.length - 1], fileOf(block))
   }
-  while (stack.length) extendPosition(stack.pop()!.node)
 
   children.push(...footnoteDefinitions(ctx))
   return { type: 'root', children: children as Root['children'] }
@@ -208,11 +210,12 @@ function collectTargets(nodes: readonly unknown[], ctx: Context): void {
       if (id !== undefined && !ctx.headings.has(id)) ctx.headings.set(id, plainText(node['children'] as Inline[]))
       if (id !== undefined) ctx.ids.add(id)
     }
-    const id = (node['attrs'] as Attrs | undefined)?.id
+    // An include writes no element of its own, so its id is no target.
+    const id = node.type === 'include' ? undefined : (node['attrs'] as Attrs | undefined)?.id
     if (id !== undefined) ctx.ids.add(id)
     const caption = node['caption'] as CaptionNode | undefined
     if (caption) {
-      collectCaption(node as unknown as Block, caption, ctx)
+      if (node.type !== 'include') collectCaption(node as unknown as Block, caption, ctx)
       collectTargets(caption.children, ctx)
     }
     for (const value of Object.values(node)) {
@@ -241,7 +244,7 @@ function captionLabel(caption: CaptionNode): string | undefined {
     const at = block.children.findIndex((child) => child.type === 'caption_number')
     const number = block.children[at]
     if (number?.type !== 'caption_number') continue
-    const label = plainText(block.children.slice(0, at), true).trimEnd()
+    const label = plainText(block.children.slice(0, at), true).replace(/[ \t\n]+$/, '')
     return number.n === undefined ? undefined : label === '' ? String(number.n) : `${label} ${number.n}`
   }
   return undefined
@@ -319,9 +322,19 @@ function withPosition(node: MdNode, pos: CarvePosition | undefined, ctx: Context
   return node
 }
 
-function extendPosition(section: MdNode): void {
-  const last = section.children?.[section.children.length - 1]
-  if (section.position && last?.position) section.position = { start: section.position.start, end: last.position.end }
+/** The included file a block is from, or undefined for the main source. */
+function fileOf(block: TopLevel): string | undefined {
+  return (block.pos as { file?: string } | undefined)?.file
+}
+
+/** Ends the open sections of the same file at `last`: a position cannot span two files. */
+function extendSections(open: ReadonlyArray<{ node: MdNode; file: string | undefined }>, last: MdNode | undefined, file: string | undefined): void {
+  const end = last?.position?.end
+  if (!end) return
+  for (const { node, file: own } of open) {
+    // A file included twice starts over at its first line.
+    if (own === file && node.position && end.line >= node.position.end.line) node.position = { start: node.position.start, end }
+  }
 }
 
 /** Add attributes to a node; with `before`, they come first and win a clash, as a block's attributes do over its image's. */
