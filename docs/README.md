@@ -30,7 +30,10 @@ To get the tree without a processor, use `carveToMdast(source, options)`, or
 - `includes` (`carveToMdast` and the plugin): the carve-js `includes` option,
   a resolver or an `IncludeConfig` (`{ resolver, file, depth, bytes }`),
   passed to the parse so include directives expand. Included nodes keep the
-  lines and columns of their own file and carry no offsets. `toMdast` reads a
+  lines and columns of their own file and carry no offsets. An include that is
+  not expanded stays as a paragraph with its directive, and the plugin turns
+  what the engine reports about includes (`include-not-found`, `include-cycle`,
+  `include-no-resolver` and so on) into file messages. `toMdast` reads a
   tree that is already parsed and ignores it.
 - `source` (`toMdast` only): the source the tree was parsed from. Carve
   positions count UTF-8 bytes; with the source, mdast offsets are string
@@ -53,7 +56,7 @@ carve-js renders. Source positions are kept wherever the Carve AST has them.
 | `code_block`                                         | `code` (`lang` from `syntax`, the title text in `meta`)                          |
 | `list`, `list_item`                                  | `list`, `listItem` (`checked` for task items, `spread` from `spacing`)           |
 | `block_quote`                                        | `blockquote`                                                                     |
-| `link`, `autolink`, resolved heading `xref`          | `link`                                                                           |
+| `link`, `autolink`, resolved `xref`                  | `link`                                                                           |
 | `image`                                              | `image`                                                                          |
 | `table` with one header row and no spans or caption  | `table`, `tableRow`, `tableCell` (`align` per column)                            |
 | other `table`                                        | `carveTable`, `carveTableCaption`, `carveTableSection`, `carveTableRow`, `carveTableCell` |
@@ -77,6 +80,7 @@ carve-js renders. Source positions are kept wherever the Carve AST has them.
 | `definition_list`                                    | `carveDefinitionList`, `carveDefinitionTerm`, `carveDefinitionDescription`       |
 | a block with a `caption`, `figure_group`             | `carveFigure`, `carveFigureGroup`, `carveFigureCaption`                          |
 | expanded `include`                                   | the included blocks                                                              |
+| other `include`                                      | `paragraph` holding the directive as `text` (`data.carveInclude` keeps the node) |
 | `block_extension`                                    | its fallback blocks                                                              |
 | `snippet_use`                                        | the expanded definition, as carve-js renders it                                  |
 | `comment`, `abbreviation_def`, `citation_definition`, `snippet_definition`, non-HTML raw | dropped (carve-js renders nothing for them) |
@@ -123,15 +127,13 @@ The round trip `carveParse` then `carveStringify` renders the same HTML as the
 input for the feature demo and every test case, with and without sections. The
 source is not kept byte for byte: the writer's canonical spelling replaces the
 author's, ids a heading generates anyway are not written, comments are gone,
-and caption numbers come back as the numbers they rendered.
+caption numbers come back as the numbers they rendered, and cross-references
+come back as links.
 
 ## Differences from carve-js HTML
 
 The tests render real documents both ways and compare the HTML, ignoring
-attribute order and whitespace between blocks. Run over the render examples of
-the Carve 0.2 spec (`spec/0.2/conformance/examples.json`, the 477 without
-options), 449 come out equivalent (footnotes compared by content, see below);
-the other 28 fall into these known differences:
+attribute order and whitespace between blocks. These are the known differences:
 
 - **Footnotes** use remark-rehype's GFM footnote markup
   (`section.footnotes`, `user-content-` ids) instead of carve-js endnotes. The
@@ -142,17 +144,11 @@ the other 28 fall into these known differences:
   `<pre>`, because remark-rehype applies a `code` node's data to the inner
   element.
 - **URLs** are percent-encoded by remark-rehype (`a\b` becomes `a%5Cb`).
-- **A tight list item with a second block** loses that block's `<p>` (12
-  examples): remark-rehype unwraps every paragraph of a tight item, carve-js
+- **A tight list item with a second block** loses that block's `<p>` : remark-rehype unwraps every paragraph of a tight item, carve-js
   only the first.
-- **An include directive when no `includes` option is given** renders
-  nothing; carve-js writes its source as a paragraph (7 examples). With
-  `includes`, both expand it the same way.
 - **A footnote reference inside link text** renders as a nested link.
 - **The `::: footnotes` placement directive** renders as a plain directive;
   the notes stay at the end.
-- **Cross-references to figures, listings and equations** (`</#fig-sun>`)
-  stay as text; only heading references become links.
 - **Body header rows and columns** (`body-header-rows`, `body-header-cols`) are
   not applied.
 

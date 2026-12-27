@@ -6,6 +6,7 @@ import {
   type CaptionNode,
   type Diagnostic as EngineDiagnostic,
   type DocumentNode,
+  type IncludeNode,
   type Inline,
   type Marker,
   type TableCellNode,
@@ -16,6 +17,7 @@ import {
 import type { Root } from 'mdast'
 import type { Position } from 'unist'
 import { find, html } from 'property-information'
+import { includeSource } from './plain-text.js'
 
 export interface StringifyOptions {
   /** Pad the cells of each column of a pipe table to one display width, as carve-js `write` does. */
@@ -36,7 +38,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean }
+  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode }
   position?: Position
   [key: string]: unknown
 }
@@ -193,7 +195,7 @@ function block(node: MdNode, ctx: Context): Block[] {
     case 'heading':
       return [heading(node, undefined, ctx)]
     case 'paragraph':
-      return [paragraph(inlines(node.children, ctx), attrsOf(node))]
+      return [includeOf(node.children) ?? paragraph(inlines(node.children, ctx), attrsOf(node))]
     case 'image':
     case 'imageReference':
       return [paragraph(inline(node, ctx), undefined)]
@@ -255,6 +257,12 @@ function block(node: MdNode, ctx: Context): Block[] {
       unmapped(node, ctx)
       return []
   }
+}
+
+/** The include that content consisting of its unchanged directive stands for. */
+function includeOf(nodes: MdNode[] | undefined): IncludeNode | undefined {
+  const include = nodes?.length === 1 ? nodes[0]!.data?.carveInclude : undefined
+  return include && nodes![0]!.value === includeSource(include) ? include : undefined
 }
 
 /** A paragraph holding only an image or display math has that role, which a caption needs. */
@@ -358,7 +366,8 @@ function container(node: MdNode, ctx: Context): Block {
   const children = blocks(rest, ctx)
   const kind = String(node['kind'] ?? '')
   if (node.type === 'carveAdmonition') {
-    const keys = [...(titleNode === undefined ? [] : ['aria-labelledby'])]
+    const titleId = titleNode === undefined ? undefined : prop(titleNode, 'id')
+    const keys = titleId !== undefined && titleId === prop(node, 'ariaLabelledBy') ? ['aria-labelledby'] : []
     if (titleNode === undefined && prop(node, 'ariaLabel') === ADMONITION_LABELS[kind]) keys.push('aria-label')
     return withAttrs({ type: 'admonition', kind: kind as 'note', ...head, children }, attrsOf(node, { classes: ['admonition', kind], keys }))
   }
@@ -403,7 +412,7 @@ function definitionList(node: MdNode, ctx: Context): Block {
 /** Content `toMdast` flattened to phrasing when it was one paragraph. */
 function flowOrParagraph(nodes: MdNode[] | undefined, ctx: Context): Block[] {
   const list = nodes ?? []
-  if (list.length && list.every(isPhrasing)) return [paragraph(inlines(list, ctx), undefined)]
+  if (list.length && list.every(isPhrasing)) return [includeOf(list) ?? paragraph(inlines(list, ctx), undefined)]
   return blocks(list, ctx)
 }
 
