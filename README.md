@@ -4,7 +4,7 @@
 
 ## Install
 
-Requires Node.js 20 or newer and Git. The package is installed from GitHub; its Carve engine dependency is pinned to a Git commit.
+Requires Node.js 20 or newer and Git. The package is installed from GitHub.
 
 ```sh
 npm install github:markup-carve/unified-carve unified remark-rehype rehype-stringify
