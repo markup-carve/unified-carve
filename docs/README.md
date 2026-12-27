@@ -52,7 +52,10 @@ What neither mdast nor hast can hold stays in `data` for `fromMdast`:
 `carveAttrs` (the attributes of a metadata block, and authored names such as
 `className` that hast would write as another attribute, which are not
 rendered), `carveGroupLabel` (the `[label]` of a code fence) and `carveOwnTitle`
-(a code block whose `title` attribute was authored beside the fence title).
+(a code block whose `title` attribute was authored beside the fence title). On
+table cells, `carveColumnAlign` is the alignment taken from the column, which
+the writer reads from `table.align`, and `carveRowHead` marks a header cell of
+`body-header-cols`.
 
 | Carve node                                           | mdast node                                                                       |
 | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -135,10 +138,10 @@ at the mdast node when it has a position.
 The round trip `carveParse` then `carveStringify` renders the same HTML as the
 input for the feature demo and every test case, with and without sections. The
 source is not kept byte for byte: the writer's canonical spelling replaces the
-author's, ids a heading generates anyway are not written, comments are gone,
-caption numbers come back as the numbers they rendered, and cross-references
-come back as links. A note mark inside link text comes back after the link,
-where it renders.
+author's, ids a heading generates anyway are not written, comments are gone
+(`{%%}` stands in an item or term that held nothing else), caption numbers come
+back as the numbers they rendered, and cross-references come back as links. A
+note mark inside link text comes back after the link, where it renders.
 
 ## Differences from carve-js HTML
 
@@ -156,12 +159,12 @@ attribute order and whitespace between blocks. These are the known differences:
   `<pre>`, because remark-rehype applies a `code` node's data to the inner
   element.
 - **URLs** are percent-encoded by remark-rehype (`a\b` becomes `a%5Cb`).
-- **A tight list item with a second block** loses that block's `<p>` : remark-rehype unwraps every paragraph of a tight item, carve-js
-  only the first.
+- **A tight list item with a second block** loses that block's `<p>`:
+  remark-rehype unwraps every paragraph of a tight item, carve-js only the
+  first. A first paragraph with attributes (`- {#p}` above its text) loses them
+  with its `<p>`; `carveStringify` keeps them.
 - **The `::: footnotes` placement directive** renders as a plain directive;
   the notes stay at the end.
-- **Body header rows and columns** (`body-header-rows`, `body-header-cols`) are
-  not applied.
 
 carve-js extensions (`mermaid`, `codeGroup`, `tabs` and the rest, which are
 provisional in 0.2) are not run. Their constructs reach mdast as carve-js

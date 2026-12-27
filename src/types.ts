@@ -23,6 +23,8 @@ export interface CarveBlockNode extends Parent {
   kind?: string
   /** The extension name, on `carveLeafExtension`. */
   name?: string
+  /** The number of leading columns whose cells head their row, on `carveTableSection`. */
+  rowHeadColumns?: number
 }
 
 export interface CarveInlineNode extends Parent {

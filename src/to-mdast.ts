@@ -62,7 +62,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string; carveBlankLine?: boolean }
+  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string; carveBlankLine?: boolean; carveColumnAlign?: string; carveRowHead?: boolean }
   position?: Position
   [key: string]: unknown
 }
@@ -74,6 +74,8 @@ interface Context {
   offsets: SourceOffsets | undefined
   admonitionCount: number
   insideLink: boolean
+  /** Inside a line of a line block, whose text keeps its whitespace columns. */
+  verse: boolean
   /** The note marks of the open link, which follow it (C2-H-088). */
   linkNotes: MdNode[]
   suppressAbbreviation: boolean
@@ -122,6 +124,7 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
     offsets: options.source === undefined ? undefined : byteOffsets(options.source),
     admonitionCount: 0,
     insideLink: false,
+    verse: false,
     linkNotes: [],
     suppressAbbreviation: false,
     footnoteDefs: new Map(),
@@ -455,7 +458,7 @@ function heading(block: Extract<Block, { type: 'heading' }>, ctx: Context, secti
 
 function paragraph(block: Extract<Block, { type: 'paragraph' }>, ctx: Context, panel?: boolean): MdNode[] {
   const visible = block.children.filter((child) => child.type !== 'comment')
-  if (visible.every((child) => child.type === 'soft_break')) return []
+  if (withoutCommentBreaks(block.children, false).every((child) => child.type === 'comment' || child.type === 'soft_break')) return []
   const lone = visible.length === 1 && visible[0]!.type === 'image' && visible[0].src !== undefined ? visible[0] : undefined
   const captionedHere = block.caption !== undefined
   const own = attrs(block, ctx, { tag: captionedHere ? 'figure' : 'p', baseClasses: panel && captionedHere ? ['carve-figure-panel'] : [] })
@@ -653,9 +656,11 @@ function lineBlock(block: Extract<Block, { type: 'line_block' }>, ctx: Context):
   // An empty line ends a stanza: each stanza is one paragraph whose lines are joined by breaks.
   const stanzas: MdNode[] = []
   let content: MdNode[] = []
+  let started = false
   const flush = () => {
     if (content.length) stanzas.push({ type: 'paragraph', children: content })
     content = []
+    started = false
   }
   const lines = block.children.filter((child) => child.type === 'line')
   let brokenAlready = false
@@ -665,19 +670,38 @@ function lineBlock(block: Extract<Block, { type: 'line_block' }>, ctx: Context):
       brokenAlready = false
       return
     }
-    if (content.length && !brokenAlready) content.push({ type: 'break' })
-    const converted = inlines(line.children, ctx)
+    if (started && !brokenAlready) content.push({ type: 'break' })
+    const converted = within(ctx, 'verse', true, () => inlines(withVerseLead(line.children), ctx))
     // A line ending in a hard break needs no second break before the next line.
     brokenAlready = line.children[line.children.length - 1]?.type === 'hard_break'
-    const first = converted[0]
-    if (first?.type === 'text') {
-      // carve-js keeps a line's leading spaces as no-break spaces.
-      first.value = first.value!.replace(/^ +/, (spaces) => ' '.repeat(spaces.length))
-    }
     content.push(...converted)
+    started = true
   })
   flush()
   return custom('carveLineBlock', 'div', attrs(block, ctx, { tag: 'div', trailingClasses: ['line-block'] }), stanzas, block.pos, ctx)
+}
+
+/** The first text of a line writes its leading whitespace as no-break spaces, whatever its width. */
+function withVerseLead(nodes: Inline[]): Inline[] {
+  const at = nodes.findIndex((node) => node.type !== 'comment' && !(node.type === 'text' && node.value === ''))
+  const lead = nodes[at]
+  return lead?.type === 'text' ? [{ ...lead, value: verseSpacing(lead.value, true) }, ...nodes.slice(at + 1)] : nodes
+}
+
+const TAB_STOP = 4
+
+/** C2-H-043: a run of spaces and tabs that covers two or more columns, or that leads a line, is one no-break space per column. */
+function verseSpacing(value: string, lead: boolean): string {
+  let column = 0
+  return value.replace(/([ \t]+)|[^ \t]+/g, (part, run: string | undefined, at: number) => {
+    const start = column
+    if (run === undefined) {
+      column += [...part].length
+      return part
+    }
+    for (const char of run) column += char === '\t' ? TAB_STOP - (column % TAB_STOP) : 1
+    return (lead && at === 0) || column - start >= 2 ? '\u00a0'.repeat(column - start) : ' '
+  })
 }
 
 function definitionList(block: Extract<Block, { type: 'definition_list' }>, ctx: Context): MdNode {
@@ -695,7 +719,8 @@ function definitionList(block: Extract<Block, { type: 'definition_list' }>, ctx:
 function descriptionContent(blocks: readonly Block[], ctx: Context): MdNode[] {
   const visible = blocks.filter((node) => node.type !== 'comment')
   const only = visible.length === 1 ? visible[0] : undefined
-  if (only?.type === 'paragraph' && only.caption === undefined) return inlines(only.children, ctx)
+  // C2-H-018: a paragraph with attributes keeps its element.
+  if (only?.type === 'paragraph' && only.caption === undefined && !attrs(only, ctx).length) return inlines(only.children, ctx)
   if (only?.type === 'include' && !only.children && !only.caption) return [unresolvedInclude(only, ctx)]
   return convertBlocks(blocks, ctx)
 }
@@ -724,6 +749,10 @@ type RowGroup = Extract<TableNode['children'][number], { type: 'table_head' | 't
 
 /** The cells a row renders, with the first column each one covers; span continuations render nothing. */
 function placeRows(rows: TableRowNode[]): PlacedCell[][] {
+  // A table with continuation cells has one cell per column.
+  if (rows.some((row) => row.children.some((cell) => cell.span !== undefined))) {
+    return rows.map((row) => row.children.map((cell, column) => ({ cell, column })).filter(({ cell }) => cell.span === undefined))
+  }
   const covered: number[][] = []
   return rows.map((row, r) => {
     const taken = covered[r] ?? []
@@ -731,10 +760,6 @@ function placeRows(rows: TableRowNode[]): PlacedCell[][] {
     let column = 0
     for (const cell of row.children) {
       while (taken[column]) column++
-      if (cell.span !== undefined) {
-        column++
-        continue
-      }
       const colspan = cell.colspan ?? 1
       const rowspan = cell.rowspan ?? 1
       for (let dr = 1; dr < rowspan; dr++) {
@@ -759,10 +784,10 @@ function cellStyle(cell: TableCellNode, column: number, node: TableNode): string
   return [align ? `text-align: ${align};` : '', valign ? `vertical-align: ${valign};` : ''].filter(Boolean).join(' ')
 }
 
-function cellProps(placed: PlacedCell, node: TableNode, inHead: boolean, ctx: Context): AttrList {
+function cellProps(placed: PlacedCell, node: TableNode, header: boolean, inHead: boolean, ctx: Context): AttrList {
   const { cell } = placed
   const out: AttrList = []
-  if (cell.header && !hasKey(cell.attrs, 'scope')) out.push(['scope', cell.scope ?? (inHead ? 'col' : 'row')])
+  if (header && !hasKey(cell.attrs, 'scope')) out.push(['scope', cell.scope ?? (inHead ? 'col' : 'row')])
   const structural: AttrList = []
   if ((cell.rowspan ?? 1) > 1) structural.push(['rowspan', String(cell.rowspan)])
   if ((cell.colspan ?? 1) > 1) structural.push(['colspan', String(cell.colspan)])
@@ -832,15 +857,22 @@ function table(node: TableNode, ctx: Context): MdNode {
   for (const group of groups) {
     const rows = rowsOf(group)
     const hName = group.type === 'table_head' ? 'thead' : group.type === 'table_foot' ? 'tfoot' : 'tbody'
+    const rowHeadColumns = (group.type === 'table_body' && group.rowHeadColumns) || 0
     const rowNodes = rows.map((row, i) => {
       const cells = placed[offset + i]!.map((entry) => {
-        const tag = entry.cell.header ? 'th' : 'td'
-        return custom('carveTableCell', tag, cellProps(entry, node, group.type === 'table_head', ctx), cellContent(entry.cell, ctx), entry.cell.pos, ctx)
+        const rowHead = !entry.cell.header && entry.column < rowHeadColumns
+        const header = entry.cell.header || rowHead
+        const cell = custom('carveTableCell', header ? 'th' : 'td', cellProps(entry, node, header, group.type === 'table_head', ctx), cellContent(entry.cell, ctx), entry.cell.pos, ctx)
+        // `fromMdast` writes the cell without a header mark, which `rowHeadColumns` of the section implies.
+        if (rowHead) cell.data!.carveRowHead = true
+        return cell
       })
       return custom('carveTableRow', 'tr', attrs(row, ctx), cells, row.pos, ctx)
     })
     offset += rows.length
-    children.push(custom('carveTableSection', hName, attrs(group, ctx), rowNodes, group.pos, ctx))
+    const section = custom('carveTableSection', hName, attrs(group, ctx), rowNodes, group.pos, ctx)
+    if (rowHeadColumns > 0) section['rowHeadColumns'] = rowHeadColumns
+    children.push(section)
   }
   return custom('carveTable', 'table', ownAttrs, children, node.pos, ctx)
 }
@@ -851,8 +883,11 @@ function gfmTable(node: TableNode, groups: RowGroup[], ownAttrs: AttrList, ctx: 
   const children = rows.map((row, r) => {
     const cells = placed[r]!.map((entry) => {
       const cell = withPosition({ type: 'tableCell', children: cellContent(entry.cell, ctx) }, entry.cell.pos, ctx)
-      const data = toData(cellProps(entry, node, r === 0, ctx))
+      const data = toData(cellProps(entry, node, r === 0, r === 0, ctx))
       cell.data = { ...data, hProperties: { align: undefined, ...data.hProperties } }
+      const columnAlign = node.columns[entry.column]?.resolvedAlign
+      // `fromMdast` reads the alignment of the column from the table, not from the style of the cell.
+      if (columnAlign && (r === 0 || entry.cell.align === undefined)) cell.data.carveColumnAlign = entry.cell.align ?? columnAlign
       return cell
     })
     return withProps(withPosition({ type: 'tableRow', children: cells }, row.pos, ctx), attrs(row, ctx))
@@ -865,11 +900,37 @@ function gfmTable(node: TableNode, groups: RowGroup[], ownAttrs: AttrList, ctx: 
 // Inlines
 // ---------------------------------------------------------------------------
 
-function inlines(nodes: readonly Inline[], ctx: Context): MdNode[] {
-  return mergeText(nodes.flatMap((node) => inline(node, ctx)))
+function inlines(nodes: readonly Inline[], ctx: Context, nested = false): MdNode[] {
+  return mergeText(withoutCommentBreaks(nodes, nested).flatMap((node) => inline(node, ctx)))
 }
 
-function within<T>(ctx: Context, key: 'insideLink' | 'suppressAbbreviation', value: boolean, fn: () => T): T {
+function withoutCommentBreaks(nodes: readonly Inline[], nested: boolean): readonly Inline[] {
+  if (!nodes.some((node) => node.type === 'comment')) return nodes
+  return nodes.filter((node, at) => !isBreak(node) || !isSkippedBreak(nodes, at, nested))
+}
+
+function isBreak(node: Inline): boolean {
+  return node.type === 'soft_break' || node.type === 'hard_break'
+}
+
+/** C2-H-069: a line of comments takes the break behind it along, or the one before it at the end of the content. */
+function isSkippedBreak(nodes: readonly Inline[], at: number, nested: boolean): boolean {
+  return isCommentLine(nodes, at, -1, nested) || isCommentLine(nodes, at, 1, nested)
+}
+
+/** Whether the line on one side of the break at `at` is a comment line whose break this is; ported from carve-js html-inline.ts. */
+function isCommentLine(nodes: readonly Inline[], at: number, step: 1 | -1, nested: boolean): boolean {
+  let comment = false
+  for (let i = at + step; i >= 0 && i < nodes.length; i += step) {
+    const node = nodes[i]!
+    if (node.type === 'comment') comment = true
+    else if (isBreak(node)) return comment && step === -1
+    else if (node.type !== 'text' || !/^[ \t]*$/.test(node.value)) return false
+  }
+  return comment && !nested
+}
+
+function within<T>(ctx: Context, key: 'insideLink' | 'verse' | 'suppressAbbreviation', value: boolean, fn: () => T): T {
   const previous = ctx[key]
   ctx[key] = value
   try {
@@ -913,7 +974,7 @@ function mergeAttrs(own: Attrs = {}, def: Attrs | undefined): Attrs {
 }
 
 function wrap(type: string, hName: string, node: { attrs?: Attrs; pos?: CarvePosition; children: Inline[] }, ctx: Context, opts?: AttrOptions): MdNode {
-  return custom(type, hName, attrs(node, ctx, opts), inlines(node.children, ctx), node.pos, ctx)
+  return custom(type, hName, attrs(node, ctx, opts), inlines(node.children, ctx, true), node.pos, ctx)
 }
 
 function link(url: string | undefined, title: string | null, children: MdNode[], list: AttrList, pos: CarvePosition | undefined, ctx: Context): MdNode {
@@ -924,7 +985,7 @@ function link(url: string | undefined, title: string | null, children: MdNode[],
 function inline(node: Inline, ctx: Context): MdNode[] {
   switch (node.type) {
     case 'text':
-      return [text(node.value, node.pos, ctx)]
+      return [text(ctx.verse ? verseSpacing(node.value, false) : node.value, node.pos, ctx)]
     case 'soft_break':
       return [text('\n', node.pos, ctx)]
     case 'smart_punctuation':
@@ -935,9 +996,9 @@ function inline(node: Inline, ctx: Context): MdNode[] {
         : [text(' ', node.pos, ctx)]
     case 'emphasis':
     case 'strong':
-      return [withProps(withPosition({ type: node.type, children: inlines(node.children, ctx) }, node.pos, ctx), attrs(node, ctx))]
+      return [withProps(withPosition({ type: node.type, children: inlines(node.children, ctx, true) }, node.pos, ctx), attrs(node, ctx))]
     case 'strike': {
-      const del = withProps(withPosition({ type: 'delete', children: inlines(node.children, ctx) }, node.pos, ctx), attrs(node, ctx))
+      const del = withProps(withPosition({ type: 'delete', children: inlines(node.children, ctx, true) }, node.pos, ctx), attrs(node, ctx))
       del.data = { ...del.data, hName: 's' }
       return [del]
     }
@@ -959,8 +1020,8 @@ function inline(node: Inline, ctx: Context): MdNode[] {
       return [withProps(withPosition({ type: 'inlineCode', value: clean(node.value) }, node.pos, ctx), attrs(node, ctx))]
     case 'link': {
       if (node.href === undefined) return referenceText(node, inlines(node.children, ctx), ctx)
-      if (ctx.insideLink) return inlines(node.children, ctx)
-      const children = within(ctx, 'insideLink', true, () => inlines(node.children, ctx))
+      if (ctx.insideLink) return inlines(node.children, ctx, true)
+      const children = within(ctx, 'insideLink', true, () => inlines(node.children, ctx, true))
       const title = node.tooltip ?? (node.key === undefined ? undefined : ctx.linkDefs.get(node.key)?.tooltip)
       const list = attrs({ ...node, attrs: referenceAttrs(node, ctx) }, ctx, { drop: ['href', ...(title === undefined ? [] : ['title'])] })
       const notes = ctx.linkNotes
@@ -1001,7 +1062,7 @@ function inline(node: Inline, ctx: Context): MdNode[] {
       return [custom('carveRuby', 'ruby', attrs(node, ctx), children, node.pos, ctx)]
     }
     case 'small_caps':
-      return [custom('carveSmallCaps', 'span', attrs(node, ctx, { baseClasses: ['smallcaps'] }), inlines(node.children, ctx), node.pos, ctx)]
+      return [custom('carveSmallCaps', 'span', attrs(node, ctx, { baseClasses: ['smallcaps'] }), inlines(node.children, ctx, true), node.pos, ctx)]
     case 'math': {
       const props: AttrList = attrs(node, ctx, { baseClasses: ['math', node.display ? 'display' : 'inline'] })
       if (!hasKey(node.attrs, 'role')) props.push(['role', 'math'])
@@ -1034,7 +1095,7 @@ function inline(node: Inline, ctx: Context): MdNode[] {
       return [custom(type, 'span', attrs(node, ctx, { baseClasses: [node.type] }), [strong], node.pos, ctx)]
     }
     case 'inline_extension': {
-      const ext = custom('carveExtension', 'span', attrs(node, ctx, { baseClasses: [`ext-${node.name}`] }), inlines(node.fallback ?? node.children, ctx), node.pos, ctx)
+      const ext = custom('carveExtension', 'span', attrs(node, ctx, { baseClasses: [`ext-${node.name}`] }), inlines(node.fallback ?? node.children, ctx, true), node.pos, ctx)
       ext['name'] = node.name
       return [ext]
     }
@@ -1068,7 +1129,7 @@ function semanticSpan(node: Extract<Inline, { type: 'span' }>, ctx: Context): Md
   const pairs = node.attrs?.keyValues ?? []
   const valueOf = (name: string) => pairs.find(([key]) => key === name)?.[1]
   const names = SEMANTIC_SPAN_ORDER.filter((name) => valueOf(name) !== undefined)
-  const body = within(ctx, 'suppressAbbreviation', ctx.suppressAbbreviation || valueOf('abbr') !== undefined, () => inlines(node.children, ctx))
+  const body = within(ctx, 'suppressAbbreviation', ctx.suppressAbbreviation || valueOf('abbr') !== undefined, () => inlines(node.children, ctx, true))
   if (names.length === 0) return custom('carveSpan', 'span', attrs(node, ctx), body, node.pos, ctx)
   const riding: Attrs = { ...node.attrs, keyValues: pairs.filter(([key]) => !SEMANTIC_SPAN_ORDER.includes(key)) }
   const outermost = names[names.length - 1]
