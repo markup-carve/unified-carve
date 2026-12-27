@@ -1,4 +1,4 @@
-import type { Data, Parent, PhrasingContent, RootContent } from 'mdast'
+import type { Data, Literal, Parent, PhrasingContent, RootContent } from 'mdast'
 
 /** Flow-level nodes for Carve constructs mdast has no node for. */
 export type CarveBlockType =
@@ -23,6 +23,8 @@ export interface CarveBlockNode extends Parent {
   kind?: string
   /** The extension name, on `carveLeafExtension`. */
   name?: string
+  /** The number of leading columns whose cells head their row, on `carveTableSection`. */
+  rowHeadColumns?: number
 }
 
 export interface CarveInlineNode extends Parent {
@@ -40,8 +42,19 @@ export interface CarveElementNode extends Parent {
   data?: Data
 }
 
+/** A metadata block in a format mdast has no node for, such as JSON; it renders nothing. */
+export interface CarveMetadataNode extends Literal {
+  type: 'carveMetadata'
+  /** The format name of the block. */
+  format: string
+  /** The content of the block; `value` stays empty so that remark-rehype writes nothing. */
+  source: string
+  data?: Data
+}
+
 declare module 'mdast' {
   interface RootContentMap {
+    carveMetadata: CarveMetadataNode
     carveBlock: CarveBlockNode
     carveInline: CarveInlineNode
     carveElement: CarveElementNode

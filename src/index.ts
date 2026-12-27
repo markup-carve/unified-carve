@@ -2,7 +2,7 @@ import type { Root } from 'mdast'
 import type { Plugin } from 'unified'
 import { writeWithDiagnostics } from '@markup-carve/carve'
 import { diagnosticPlace, fromMdastWithDiagnostics, writeOptions, type StringifyOptions } from './from-mdast.js'
-import { carveToMdast, type ToMdastOptions } from './to-mdast.js'
+import { carveToMdastWithIncludeMessages, type ToMdastOptions } from './to-mdast.js'
 
 export { carveToMdast, toMdast, type ToMdastOptions } from './to-mdast.js'
 export {
@@ -22,10 +22,15 @@ export type Options = Omit<ToMdastOptions, 'source'>
  * unified parser plugin: Carve source to mdast, through the carve-js AST.
  *
  * Constructs mdast has no node for become `carve*` nodes whose `data.hName`
- * and `data.hProperties` make remark-rehype render carve-js's HTML.
+ * and `data.hProperties` make remark-rehype render carve-js's HTML. What the
+ * engine reports about includes becomes file messages.
  */
 export const carveParse: Plugin<[(Options | undefined)?], string, Root> = function (options) {
-  this.parser = (document) => carveToMdast(String(document), options ?? {})
+  this.parser = (document, file) => {
+    const { root, messages } = carveToMdastWithIncludeMessages(String(document), options ?? {})
+    for (const entry of messages) file.message(entry.message, { ruleId: entry.code, source: 'unified-carve', place: entry.place })
+    return root
+  }
 }
 
 /**
@@ -45,4 +50,4 @@ export const carveStringify: Plugin<[(StringifyOptions | undefined)?], Root, str
 }
 
 export default carveParse
-export type { CarveBlockNode, CarveBlockType, CarveElementNode, CarveInlineNode, CarveInlineType } from './types.js'
+export type { CarveBlockNode, CarveBlockType, CarveElementNode, CarveInlineNode, CarveInlineType, CarveMetadataNode } from './types.js'

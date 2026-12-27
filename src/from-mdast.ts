@@ -6,6 +6,7 @@ import {
   type CaptionNode,
   type Diagnostic as EngineDiagnostic,
   type DocumentNode,
+  type IncludeNode,
   type Inline,
   type Marker,
   type TableCellNode,
@@ -16,6 +17,7 @@ import {
 import type { Root } from 'mdast'
 import type { Position } from 'unist'
 import { find, html } from 'property-information'
+import { includeSource } from './plain-text.js'
 
 export interface StringifyOptions {
   /** Pad the cells of each column of a pipe table to one display width, as carve-js `write` does. */
@@ -36,7 +38,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean }
+  data?: { hName?: string; hProperties?: Record<string, unknown>; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string; carveAttrs?: Attrs; carveOwnTitle?: boolean; carveGroupLabel?: string; carveBlankLine?: boolean; carveColumnAlign?: string; carveRowHead?: boolean }
   position?: Position
   [key: string]: unknown
 }
@@ -138,11 +140,11 @@ function unmapped(node: MdNode, ctx: Context): void {
 
 /** hast properties back to Carve attributes, without what the renderer adds itself. */
 function attrsOf(node: MdNode, opts: AttrOptions = {}): Attrs | undefined {
-  const props = node.data?.hProperties
-  if (!props) return undefined
-  const out: Attrs = {}
+  const props = node.data?.hProperties ?? {}
+  const own = node.data?.carveAttrs
+  const out: Attrs = own?.id === undefined ? {} : { id: own.id }
   const dropped = new Set((opts.keys ?? []).map((key) => key.toLowerCase()))
-  const keyValues: Array<[string, string]> = []
+  const keyValues: Array<[string, string]> = [...(own?.keyValues ?? [])]
   for (const [property, value] of Object.entries(props)) {
     if (value === undefined || value === null || value === false) continue
     if (property === 'id') {
@@ -150,7 +152,7 @@ function attrsOf(node: MdNode, opts: AttrOptions = {}): Attrs | undefined {
       continue
     }
     if (property === 'className') {
-      const classes = (value as unknown[]).map(String).filter((name) => !(opts.classes ?? []).includes(name))
+      const classes = classList(value).filter((name) => !(opts.classes ?? []).includes(name))
       if (classes.length) out.classes = classes
       continue
     }
@@ -169,8 +171,12 @@ function prop(node: MdNode, name: string): string | undefined {
 }
 
 function hasClass(node: MdNode, name: string): boolean {
-  const value = node.data?.hProperties?.['className']
-  return Array.isArray(value) && value.includes(name)
+  return classList(node.data?.hProperties?.['className']).includes(name)
+}
+
+/** hast classes are a list, but a plugin may set one string. */
+function classList(value: unknown): string[] {
+  return (Array.isArray(value) ? value : [value ?? '']).flatMap((entry) => String(entry).split(/[\t\n\f\r ]+/)).filter(Boolean)
 }
 
 /** Adds an attribute-less field only when it has a value, so the tree carries no `undefined` members. */
@@ -193,7 +199,7 @@ function block(node: MdNode, ctx: Context): Block[] {
     case 'heading':
       return [heading(node, undefined, ctx)]
     case 'paragraph':
-      return [paragraph(inlines(node.children, ctx), attrsOf(node))]
+      return [includeOf(node.children) ?? paragraph(inlines(node.children, ctx), attrsOf(node))]
     case 'image':
     case 'imageReference':
       return [paragraph(inline(node, ctx), undefined)]
@@ -240,11 +246,8 @@ function block(node: MdNode, ctx: Context): Block[] {
       return []
     case 'footnoteDefinition':
       if (!ctx.inlineNotes.has(String(node['identifier']))) {
-        const body = blocks(node.children, ctx)
-        // C2-M-063: a note is never empty; one with no content holds the paragraph of `[^1]: {%%}`.
-        const empty = body.every((child) => child.type === 'paragraph' && child.children.length === 0)
-        const children: Block[] = empty ? [{ type: 'paragraph', children: [{ type: 'comment', form: 'braced', value: '' }] }] : body
-        ctx.definitions.push({ type: 'footnote', key: String(node['identifier']), namespace: 'footnote', children })
+        // C2-M-063: a note is never empty.
+        ctx.definitions.push({ type: 'footnote', key: footnoteKey(node), namespace: 'footnote', children: filled(blocks(node.children, ctx)) })
       }
       return []
     case 'yaml':
@@ -255,6 +258,22 @@ function block(node: MdNode, ctx: Context): Block[] {
       unmapped(node, ctx)
       return []
   }
+}
+
+/** The braced comment `{%%}`, which stands in a construct that has no content (C2-A-186). */
+function placeholder(): Inline {
+  return { type: 'comment', form: 'braced', value: '' }
+}
+
+function filled(content: Block[]): Block[] {
+  const empty = content.every((child) => child.type === 'paragraph' && child.children.length === 0)
+  return empty ? [{ ...content[0], type: 'paragraph', children: [placeholder()] }] : content
+}
+
+/** The include that content consisting of its unchanged directive stands for. */
+function includeOf(nodes: MdNode[] | undefined): IncludeNode | undefined {
+  const include = nodes?.length === 1 && nodes[0]!.type === 'text' ? nodes[0]!.data?.carveInclude : undefined
+  return include && nodes![0]!.value === includeSource(include) ? include : undefined
 }
 
 /** A paragraph holding only an image or display math has that role, which a caption needs. */
@@ -281,11 +300,17 @@ function section(node: MdNode, ctx: Context): Block[] {
 }
 
 function isFrontmatter(node: MdNode): boolean {
-  return node.type === 'yaml' || node.type === 'toml'
+  return node.type === 'yaml' || node.type === 'toml' || node.type === 'carveMetadata'
 }
 
 function frontmatter(node: MdNode): TopLevel {
-  return { type: 'frontmatter', format: node.type as 'yaml' | 'toml', value: `${node.value ?? ''}\n` }
+  const [format, value] = node.type === 'carveMetadata' ? [String(node['format']), String(node['source'] ?? '')] : [node.type, node.value ?? '']
+  return withAttrs({ type: 'frontmatter', format, value: withLineFeed(value, node) }, node.data?.carveAttrs)
+}
+
+/** The lines of `value`; an empty one has none, unless the source held one blank line. */
+function withLineFeed(value: string, node: MdNode): string {
+  return value === '' && !node.data?.carveBlankLine ? '' : `${value}\n`
 }
 
 function heading(node: MdNode, sectionId: string | undefined, ctx: Context): Block {
@@ -302,12 +327,13 @@ function heading(node: MdNode, sectionId: string | undefined, ctx: Context): Blo
 function codeBlock(node: MdNode, caption?: CaptionNode, figureAttrs?: Attrs): Block {
   const lang = typeof node['lang'] === 'string' ? node['lang'] : undefined
   const meta = typeof node['meta'] === 'string' ? node['meta'] : undefined
-  const attrs = figureAttrs ?? attrsOf(node, { classes: lang === undefined ? [] : [`language-${lang}`], keys: meta === undefined ? [] : ['title'] })
+  const attrs = figureAttrs ?? attrsOf(node, { classes: lang === undefined ? [] : [`language-${lang}`], keys: meta === undefined || node.data?.carveOwnTitle ? [] : ['title'] })
   return withAttrs({
     type: 'code_block',
-    value: `${node.value ?? ''}\n`,
+    value: withLineFeed(node.value ?? '', node),
     ...(lang === undefined ? {} : { syntax: lang }),
     ...(meta === undefined ? {} : { title: [{ type: 'text', value: meta }] }),
+    ...(node.data?.carveGroupLabel === undefined ? {} : { groupLabel: node.data.carveGroupLabel }),
     ...(caption === undefined ? {} : { caption }),
   }, attrs) as Block
 }
@@ -329,7 +355,7 @@ function list(node: MdNode, ctx: Context): Block {
       const checked = item['checked']
       const task = checked === true || checked === false ? { mark: taskMark(prop(item, 'dataTaskState'), checked) } : undefined
       const attrs = task === undefined ? attrsOf(item) : attrsOf(item, { classes: ['task'], keys: ['data-task-state', 'style'] })
-      return withAttrs({ type: 'list_item' as const, children: blocks(item.children, ctx), ...(task === undefined ? {} : { task }) }, attrs)
+      return withAttrs({ type: 'list_item' as const, children: filled(blocks(item.children, ctx)), ...(task === undefined ? {} : { task }) }, attrs)
     }),
   }, attrsOf(node, { classes: ['task-list'], keys: ['type', 'data-delim'] }))
 }
@@ -342,8 +368,9 @@ function orderedDelimiter(value: string | undefined): NonNullable<Marker['delimi
   return value === ')' ? ')' : '.'
 }
 
+/** The authored mark, unless a plugin changed `checked` since. */
 function taskMark(value: string | undefined, checked: boolean): Task['mark'] {
-  if (value === ' ' || value === 'x' || value === '_' || value === '-' || value === '/' || value === '!' || value === '>' || value === '?') return value
+  if (value === '_' || value === '-' || value === '/' || value === '!' || value === '>' || value === '?') return checked ? 'x' : value
   return checked ? 'x' : ' '
 }
 
@@ -358,7 +385,8 @@ function container(node: MdNode, ctx: Context): Block {
   const children = blocks(rest, ctx)
   const kind = String(node['kind'] ?? '')
   if (node.type === 'carveAdmonition') {
-    const keys = [...(titleNode === undefined ? [] : ['aria-labelledby'])]
+    const titleId = titleNode === undefined ? undefined : prop(titleNode, 'id')
+    const keys = titleId !== undefined && titleId === prop(node, 'ariaLabelledBy') ? ['aria-labelledby'] : []
     if (titleNode === undefined && prop(node, 'ariaLabel') === ADMONITION_LABELS[kind]) keys.push('aria-label')
     return withAttrs({ type: 'admonition', kind: kind as 'note', ...head, children }, attrsOf(node, { classes: ['admonition', kind], keys }))
   }
@@ -372,28 +400,49 @@ function lineBlock(node: MdNode, ctx: Context): Block {
   const lines: Array<{ type: 'line'; children: Inline[] }> = []
   ;(node.children ?? []).forEach((stanza, i) => {
     if (i > 0) lines.push({ type: 'line', children: [] })
-    let current: MdNode[] = []
-    const flush = () => {
-      const first = current[0]
-      // carve-js renders a line's leading spaces as no-break spaces.
-      if (first?.type === 'text') current[0] = { ...first, value: first.value!.replace(/^ +/, (run) => ' '.repeat(run.length)) }
-      lines.push({ type: 'line', children: inlines(current, ctx) })
-      current = []
-    }
+    const parts: MdNode[][] = [[]]
     for (const child of stanza.children ?? []) {
-      if (child.type === 'break') flush()
-      else current.push(child)
+      if (child.type === 'break') parts.push([])
+      else parts.at(-1)!.push(child)
     }
-    flush()
+    // Two breaks in a row, and one at the end, are hard breaks: an empty line would end the stanza.
+    const endsInBreak = parts.length > 1 && parts.at(-1)!.length === 0
+    if (endsInBreak) parts.pop()
+    parts.forEach((part, at) => {
+      const children = inlines(verseSource(part), ctx)
+      if (children.length === 0 || (endsInBreak && at === parts.length - 1)) children.push({ type: 'hard_break' })
+      lines.push({ type: 'line', children })
+    })
   })
   return withAttrs({ type: 'line_block', children: lines }, attrsOf(node, { classes: ['line-block'] }))
+}
+
+/**
+ * Text of a line with the no-break spaces `toMdast` wrote for its whitespace as spaces again. A run at the end of a
+ * line, or at an end of an element, was authored: Carve keeps no spaces there.
+ */
+function verseSource(nodes: MdNode[], lead = true): MdNode[] {
+  return nodes.map((node, at) => {
+    if (node.children) return { ...node, children: verseSource(node.children, false) }
+    if (node.type !== 'text') return node
+    const value = node.value!.replace(/\u00a0+/g, (run, start: number, text: string) => {
+      const leads = at === 0 && start === 0
+      const ends = at === nodes.length - 1 && start + run.length === text.length
+      const written = leads ? lead : !ends && run.length > 1
+      return written ? ' '.repeat(run.length) : run
+    })
+    return { ...node, value }
+  })
 }
 
 function definitionList(node: MdNode, ctx: Context): Block {
   type Entry = { type: 'definition_term'; children: Inline[]; attrs?: Attrs } | { type: 'definition_description'; children: Block[]; attrs?: Attrs }
   const children = (node.children ?? []).flatMap((child): Entry[] => {
-    if (child.type === 'carveDefinitionTerm') return [withAttrs({ type: 'definition_term' as const, children: inlines(child.children, ctx) }, attrsOf(child))]
-    if (child.type === 'carveDefinitionDescription') return [withAttrs({ type: 'definition_description' as const, children: flowOrParagraph(child.children, ctx) }, attrsOf(child))]
+    if (child.type === 'carveDefinitionTerm') {
+      const term = inlines(child.children, ctx)
+      return [withAttrs({ type: 'definition_term' as const, children: term.length ? term : [placeholder()] }, attrsOf(child))]
+    }
+    if (child.type === 'carveDefinitionDescription') return [withAttrs({ type: 'definition_description' as const, children: filled(flowOrParagraph(child.children, ctx)) }, attrsOf(child))]
     unmapped(child, ctx)
     return []
   })
@@ -403,12 +452,12 @@ function definitionList(node: MdNode, ctx: Context): Block {
 /** Content `toMdast` flattened to phrasing when it was one paragraph. */
 function flowOrParagraph(nodes: MdNode[] | undefined, ctx: Context): Block[] {
   const list = nodes ?? []
-  if (list.length && list.every(isPhrasing)) return [paragraph(inlines(list, ctx), undefined)]
+  if (list.length && list.every(isPhrasing)) return [includeOf(list) ?? paragraph(inlines(list, ctx), undefined)]
   return blocks(list, ctx)
 }
 
 const FLOW_TYPES = new Set([
-  'paragraph', 'heading', 'thematicBreak', 'blockquote', 'list', 'table', 'code', 'math', 'definition', 'footnoteDefinition', 'yaml', 'toml',
+  'paragraph', 'heading', 'thematicBreak', 'blockquote', 'list', 'table', 'code', 'math', 'definition', 'footnoteDefinition', 'yaml', 'toml', 'carveMetadata',
   'carveSection', 'carveAdmonition', 'carveDirective', 'carveDiv', 'carveLineBlock', 'carveLeafExtension', 'carveDefinitionList', 'carveFigure', 'carveFigureGroup', 'carveTable',
 ])
 
@@ -439,9 +488,15 @@ function figure(node: MdNode, ctx: Context, panel = false): Block[] {
     unmapped(node, ctx)
     return [inner]
   }
+  if (cap !== undefined && inner.type === 'paragraph' && inner.role === undefined) {
+    // Carve captions no plain paragraph, such as the source of an image without a definition.
+    unmapped(node, ctx)
+    return [withAttrs({ ...inner }, attrs ?? inner.attrs), ...cap.children]
+  }
   const out = { ...inner, ...(cap === undefined ? {} : { caption: cap }) } as Block & { attrs?: Attrs }
   if (attrs !== undefined) out.attrs = attrs
-  else delete out.attrs
+  // The panel of a figure group is generated; an id on its table is the table's own.
+  else if (!panel) delete out.attrs
   return [out]
 }
 
@@ -489,10 +544,11 @@ function cellNode(node: MdNode, header: boolean, ctx: Context, columnAlign?: Ali
   const colspan = Number(prop(node, 'colSpan') ?? 1)
   const headers = prop(node, 'headers')
   const children = node.children ?? []
-  const cellAlign = align ?? columnAlign ?? undefined
+  const ownAlign = align === node.data?.carveColumnAlign ? undefined : align
+  const cellAlign = ownAlign ?? columnAlign ?? undefined
   return withAttrs({
     type: 'table_cell',
-    header: node.data?.hName === 'th' || (node.data?.hName === undefined && header),
+    header: (node.data?.hName === 'th' && !node.data.carveRowHead) || (node.data?.hName === undefined && header),
     children: children.length && children.every(isPhrasing)
       ? [{ type: 'cell_paragraph', children: inlines(children, ctx) }]
       : children.length === 0 ? [{ type: 'cell_paragraph', children: [] }] : blocks(children, ctx),
@@ -558,7 +614,7 @@ function withContinuations(rows: TableCellNode[][]): TableCellNode[][] {
 function carveTable(node: MdNode, ctx: Context): Block {
   let cap: CaptionNode | undefined
   let widths: Array<number | undefined> = []
-  const groups: Array<{ type: 'table_head' | 'table_body' | 'table_foot'; attrs?: Attrs; rows: Array<{ attrs?: Attrs; cells: TableCellNode[] }> }> = []
+  const groups: Array<{ type: 'table_head' | 'table_body' | 'table_foot'; attrs?: Attrs; rowHeadColumns?: number; rows: Array<{ attrs?: Attrs; cells: TableCellNode[] }> }> = []
   for (const child of node.children ?? []) {
     if (child.type === 'carveTableCaption') cap = caption(child, ctx)
     else if (child.type === 'carveElement' && child.data?.hName === 'colgroup') {
@@ -572,6 +628,7 @@ function carveTable(node: MdNode, ctx: Context): Block {
       groups.push({
         type,
         attrs: attrsOf(child),
+        ...(typeof child['rowHeadColumns'] === 'number' ? { rowHeadColumns: child['rowHeadColumns'] } : {}),
         rows: (child.children ?? []).map((row) => ({ attrs: attrsOf(row), cells: (row.children ?? []).map((cell) => cellNode(cell, type === 'table_head', ctx)) })),
       })
     } else {
@@ -584,7 +641,7 @@ function carveTable(node: MdNode, ctx: Context): Block {
   const children = groups.map((group) => {
     const rows = group.rows.map((row, i): TableRowNode => withAttrs({ type: 'table_row', children: placed[offset + i]! }, row.attrs))
     offset += rows.length
-    return withAttrs({ type: group.type, children: rows }, group.attrs)
+    return withAttrs({ type: group.type, children: rows, ...(group.rowHeadColumns === undefined ? {} : { rowHeadColumns: group.rowHeadColumns }) }, group.attrs)
   }) as TableNode['children']
   const table: TableNode = {
     type: 'table',
@@ -639,14 +696,19 @@ const WRAPPERS: Record<string, 'underline' | 'superscript' | 'subscript' | 'high
 function inline(node: MdNode, ctx: Context): Inline[] {
   const children = () => inlines(node.children, ctx)
   const title = typeof node['title'] === 'string' ? { tooltip: node['title'] } : {}
+  // An empty pair of marks writes nothing.
+  const wrapped = (type: 'emphasis' | 'strong' | 'strike' | (typeof WRAPPERS)[string], attrs: Attrs | undefined): Inline => {
+    const content = children()
+    return withAttrs({ type, children: content.length ? content : [placeholder()] }, attrs)
+  }
   switch (node.type) {
     case 'text':
       return text(node.value ?? '')
     case 'emphasis':
     case 'strong':
-      return [withAttrs({ type: node.type, children: children() }, attrsOf(node))]
+      return [wrapped(node.type, attrsOf(node))]
     case 'delete':
-      return [withAttrs({ type: 'strike', children: children() }, attrsOf(node))]
+      return [wrapped('strike', attrsOf(node))]
     case 'inlineCode':
       return [withAttrs({ type: 'code', value: node.value ?? '' }, attrsOf(node))]
     case 'break':
@@ -656,15 +718,15 @@ function inline(node: MdNode, ctx: Context): Inline[] {
     case 'image':
       return [withAttrs({ type: 'image', src: String(node['url'] ?? ''), alt: String(node['alt'] ?? ''), ...title }, attrsOf(node))]
     case 'linkReference':
-      return [withAttrs({ type: 'link', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node), children: children() }, attrsOf(node))]
+      return [withAttrs({ type: 'link', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node, node.children?.every((child) => child.type === 'text') ? plain(node) : undefined), children: children() }, attrsOf(node))]
     case 'imageReference':
-      return [withAttrs({ type: 'image', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node), alt: String(node['alt'] ?? '') }, attrsOf(node))]
+      return [withAttrs({ type: 'image', key: String(node['identifier']), namespace: 'link', refForm: referenceForm(node, String(node['alt'] ?? '')), alt: String(node['alt'] ?? '') }, attrsOf(node))]
     case 'footnoteReference': {
       const identifier = String(node['identifier'])
       const note = ctx.inlineNotes.get(identifier)
-      if (note === undefined) return [{ type: 'footnote_ref', key: identifier, namespace: 'footnote' }]
+      if (note === undefined) return [withAttrs({ type: 'footnote_ref', key: footnoteKey(node), namespace: 'footnote' }, attrsOf(node))]
       const [paragraph] = note
-      return [{ type: 'inline_footnote', children: paragraph?.type === 'paragraph' ? inlines(paragraph.children, ctx) : [] }]
+      return [withAttrs({ type: 'inline_footnote', children: paragraph?.type === 'paragraph' ? inlines(paragraph.children, ctx) : [] }, attrsOf(node))]
     }
     case 'inlineMath':
       return [withAttrs({ type: 'math', display: hasClass(node, 'display'), value: node.value ?? '' }, attrsOf(node, { classes: ['math', 'inline', 'display'], keys: ['role'] }))]
@@ -695,40 +757,55 @@ function inline(node: MdNode, ctx: Context): Inline[] {
     default: {
       const wrapper = WRAPPERS[node.type]
       const revisionKeys = wrapper === 'insert' || wrapper === 'delete' ? ['author'] : []
-      if (wrapper) return [withAttrs({ type: wrapper, children: children() }, attrsOf(node, { revisionKeys }))]
+      if (wrapper) return [wrapped(wrapper, attrsOf(node, { revisionKeys }))]
       unmapped(node, ctx)
       return node.children ? children() : []
     }
   }
 }
 
-function referenceForm(node: MdNode): 'full' | 'collapsed' | 'shortcut' {
+function footnoteKey(node: MdNode): string {
+  return node.data?.carveFootnoteKey ?? String(node['identifier'])
+}
+
+/** A Carve key is case-sensitive, so a collapsed or shortcut reference needs a label that is the key. */
+function referenceForm(node: MdNode, label: string | undefined): 'full' | 'collapsed' | 'shortcut' {
   const form = node['referenceType']
-  return form === 'collapsed' || form === 'shortcut' ? form : 'full'
+  return (form === 'collapsed' || form === 'shortcut') && label === node['identifier'] ? form : 'full'
+}
+
+function semanticRank(node: MdNode | undefined): number {
+  return node?.type === 'carveSpan' ? SEMANTIC_SPAN_ORDER.indexOf(node.data?.hName ?? 'span') : -1
+}
+
+/** The attribute that holds the value of a semantic element, as `title` does on `abbr`. */
+function valueAttribute(node: MdNode): string | undefined {
+  return SEMANTIC_VALUE_ATTRIBUTE[node.data?.hName ?? '']
+}
+
+/** The element `outer` holds alone, if one span writes both: a lower key with nothing but its value. */
+function foldedInto(outer: MdNode): MdNode | undefined {
+  const [only, ...more] = outer.children ?? []
+  if (more.length || only === undefined || semanticRank(only) === -1 || semanticRank(only) >= semanticRank(outer)) return undefined
+  const mapsTo = valueAttribute(only)
+  return attrsOf(only, { keys: mapsTo === undefined ? [] : [mapsTo] }) === undefined ? only : undefined
 }
 
 /** `abbr`, `time` and `kbd` spans nest one element per key; they fold back into one span. */
 function semanticSpan(node: MdNode, ctx: Context): Inline {
   const keys: Array<[string, string]> = []
-  let current = node
-  let outer: MdNode | undefined
-  for (;;) {
-    const name = current.data?.hName ?? 'span'
-    if (!SEMANTIC_SPAN_ORDER.includes(name)) break
-    outer ??= current
-    const mapsTo = SEMANTIC_VALUE_ATTRIBUTE[name]
-    keys.unshift([name, mapsTo === undefined ? '' : (prop(current, find(html, mapsTo).property) ?? '')])
-    const [only, ...more] = current.children ?? []
-    if (more.length || only?.type !== 'carveSpan' || !SEMANTIC_SPAN_ORDER.includes(only.data?.hName ?? 'span')) {
-      current = { type: 'carveSpan', children: current.children ?? [] }
-      break
-    }
-    current = only
+  let content = node
+  for (let current = semanticRank(node) === -1 ? undefined : node; current !== undefined; current = foldedInto(current)) {
+    const mapsTo = valueAttribute(current)
+    keys.unshift([current.data!.hName!, mapsTo === undefined ? '' : (prop(current, find(html, mapsTo).property) ?? '')])
+    content = current
   }
-  if (outer === undefined) return withAttrs({ type: 'span', children: inlines(node.children, ctx) }, attrsOf(node))
-  const riding = attrsOf(outer, { keys: Object.values(SEMANTIC_VALUE_ATTRIBUTE) })
-  const keyValues = [...keys, ...(riding?.keyValues ?? [])]
-  return { type: 'span', children: inlines(current.children, ctx), attrs: { ...riding, keyValues } }
+  const ownValue = valueAttribute(node)
+  const riding = attrsOf(node, { keys: ownValue === undefined ? [] : [ownValue] })
+  // A lower-case semantic key would change the element; its source had another case.
+  const plainKeys = (riding?.keyValues ?? []).map(([key, value]): [string, string] => [SEMANTIC_SPAN_ORDER.includes(key) ? key.toUpperCase() : key, value])
+  const keyValues = [...keys, ...plainKeys]
+  return withAttrs({ type: 'span' as const, children: inlines(content.children, ctx) }, keyValues.length ? { ...riding, keyValues } : riding)
 }
 
 function ruby(node: MdNode, ctx: Context): Inline {
