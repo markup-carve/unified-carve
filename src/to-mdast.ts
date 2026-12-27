@@ -8,9 +8,13 @@ import {
   type CaptionNode,
   type DocumentNode,
   type Inline,
+  type InlineFootnoteNode,
+  type FootnoteNode,
+  type FootnoteRefNode,
   type IncludeConfig,
   type IncludeNode,
   type IncludeResolver,
+  type LinkReferenceDefinitionNode,
   type Position as CarvePosition,
   type TableCellNode,
   type TableNode,
@@ -19,7 +23,7 @@ import {
 } from '@markup-carve/carve'
 import type { Properties } from 'hast'
 import type { Root } from 'mdast'
-import type { Position } from 'unist'
+import type { Point, Position } from 'unist'
 import { includeSource, plainText } from './plain-text.js'
 import { attrList, hasKey, sanitizeUrl, toProperties, type AttrList, type AttrOptions } from './attrs.js'
 
@@ -57,7 +61,7 @@ interface MdNode {
   type: string
   children?: MdNode[]
   value?: string
-  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode }
+  data?: { hName?: string; hProperties?: Properties; hChildren?: unknown[]; carveInlineNote?: boolean; carveInclude?: IncludeNode; carveFootnoteKey?: string }
   position?: Position
   [key: string]: unknown
 }
@@ -66,12 +70,17 @@ interface Context {
   sections: boolean
   rawHtml: boolean
   policy: UrlPolicy | undefined
-  offsets: ((byte: number) => number | undefined) | undefined
+  offsets: SourceOffsets | undefined
   admonitionCount: number
   insideLink: boolean
+  /** The note marks of the open link, which follow it (C2-H-088). */
+  linkNotes: MdNode[]
   suppressAbbreviation: boolean
-  footnoteDefs: Map<string, Block[]>
-  footnoteOrder: string[]
+  footnoteDefs: Map<string, FootnoteNode>
+  /** The mdast identifier of each footnote key; no two are equal in the case folding of mdast-util-to-hast. */
+  footnoteIds: Map<string, string>
+  footnoteFolds: Set<string>
+  footnoteOrder: Set<string>
   inlineNotes: Map<string, Inline[]>
   /** The generated text of a cross-reference to each heading id (C2-H-096). */
   headings: Map<string, string>
@@ -79,8 +88,7 @@ interface Context {
   captions: Map<string, string>
   /** Every id of the tree, which a generated one must not repeat (C2-H-156). */
   ids: Set<string>
-  linkTitles: Map<string, string>
-  linkAttrs: Map<string, Attrs>
+  linkDefs: Map<string, LinkReferenceDefinitionNode>
 }
 
 const ADMONITION_LABELS: Record<string, string> = {
@@ -109,17 +117,20 @@ export function toMdast(doc: DocumentNode, options: ToMdastOptions = {}): Root {
     offsets: options.source === undefined ? undefined : byteOffsets(options.source),
     admonitionCount: 0,
     insideLink: false,
+    linkNotes: [],
     suppressAbbreviation: false,
     footnoteDefs: new Map(),
-    footnoteOrder: [],
+    footnoteIds: new Map(),
+    footnoteFolds: new Set(),
+    footnoteOrder: new Set(),
     inlineNotes: new Map(),
     headings: new Map(),
     captions: new Map(),
     ids: new Set(),
-    linkTitles: new Map(),
-    linkAttrs: new Map(),
+    linkDefs: new Map(),
   }
   collectTargets(doc.children, ctx)
+  assignFootnoteIds(ctx)
 
   const children: MdNode[] = []
   const stack: Array<{ level: number; node: MdNode }> = []
@@ -196,12 +207,10 @@ function collectTargets(nodes: readonly unknown[], ctx: Context): void {
   for (const node of nodes as Array<{ type?: string; [key: string]: unknown }>) {
     if (!node || typeof node !== 'object') continue
     if (node.type === 'footnote' && !ctx.footnoteDefs.has(node['key'] as string)) {
-      ctx.footnoteDefs.set(node['key'] as string, node['children'] as Block[])
+      ctx.footnoteDefs.set(node['key'] as string, node as unknown as FootnoteNode)
     }
-    if (node.type === 'link_reference_definition') {
-      const key = node['key'] as string
-      if (typeof node['tooltip'] === 'string' && !ctx.linkTitles.has(key)) ctx.linkTitles.set(key, node['tooltip'])
-      if (node['attrs'] && !ctx.linkAttrs.has(key)) ctx.linkAttrs.set(key, node['attrs'] as Attrs)
+    if (node.type === 'link_reference_definition' && !ctx.linkDefs.has(node['key'] as string)) {
+      ctx.linkDefs.set(node['key'] as string, node as unknown as LinkReferenceDefinitionNode)
     }
     if (node.type === 'heading') {
       const id = headingId(node as unknown as Extract<Block, { type: 'heading' }>)
@@ -279,10 +288,17 @@ function topLevel(node: TopLevel, ctx: Context): MdNode[] {
 // Node helpers
 // ---------------------------------------------------------------------------
 
-/** A map from UTF-8 byte offsets to string offsets of `source`. */
-function byteOffsets(source: string): (byte: number) => number | undefined {
+interface SourceOffsets {
+  /** The string offset of a UTF-8 byte offset. */
+  at(byte: number): number | undefined
+  /** The string offset at which each line starts. */
+  lines: number[]
+}
+
+function byteOffsets(source: string): SourceOffsets {
   const encoder = new TextEncoder()
   const map = new Map<number, number>()
+  const lines = [0]
   let bytes = 0
   for (let at = 0; at < source.length;) {
     map.set(bytes, at)
@@ -290,9 +306,10 @@ function byteOffsets(source: string): (byte: number) => number | undefined {
     const units = codePoint > 0xffff ? 2 : 1
     bytes += encoder.encode(source.slice(at, at + units)).length
     at += units
+    if (codePoint === 10) lines.push(at)
   }
   map.set(bytes, source.length)
-  return (byte) => map.get(byte)
+  return { at: (byte) => map.get(byte), lines }
 }
 
 function toPosition(pos: CarvePosition | undefined, ctx: Context): Position | undefined {
@@ -303,14 +320,19 @@ function toPosition(pos: CarvePosition | undefined, ctx: Context): Position | un
   }
   // A position in an included file counts bytes of that file, which the map does not cover.
   if (ctx.offsets && pos.file === undefined) {
-    const start = ctx.offsets(pos.startOffset)
-    const end = ctx.offsets(pos.endOffset)
+    const start = ctx.offsets.at(pos.startOffset)
+    const end = ctx.offsets.at(pos.endOffset)
     if (start !== undefined && end !== undefined) {
-      position.start.offset = start
-      position.end.offset = end
+      position.start = pointAt(pos.startLine, start, ctx.offsets)
+      position.end = pointAt(pos.endLine, end, ctx.offsets)
     }
   }
   return position
+}
+
+/** A unified column counts UTF-16 code units, a Carve column code points. */
+function pointAt(line: number, offset: number, offsets: SourceOffsets): Point {
+  return { line, column: offset - offsets.lines[line - 1]! + 1, offset }
 }
 
 function withPosition(node: MdNode, pos: CarvePosition | undefined, ctx: Context): MdNode {
@@ -844,7 +866,7 @@ function attrSource(attrs: Attrs | undefined): string {
 
 /** A resolved reference takes its definition's attributes; its own come first in a clash, its classes last. */
 function referenceAttrs(node: { key?: string; attrs?: Attrs }, ctx: Context): Attrs | undefined {
-  const def = node.key === undefined ? undefined : ctx.linkAttrs.get(node.key)
+  const def = node.key === undefined ? undefined : ctx.linkDefs.get(node.key)?.attrs
   if (!def) return node.attrs
   const own = node.attrs ?? {}
   const merged: Attrs = {}
@@ -906,13 +928,15 @@ function inline(node: Inline, ctx: Context): MdNode[] {
       if (node.href === undefined) return referenceText(node, inlines(node.children, ctx), ctx)
       if (ctx.insideLink) return inlines(node.children, ctx)
       const children = within(ctx, 'insideLink', true, () => inlines(node.children, ctx))
-      const title = node.tooltip ?? (node.key === undefined ? undefined : ctx.linkTitles.get(node.key))
+      const title = node.tooltip ?? (node.key === undefined ? undefined : ctx.linkDefs.get(node.key)?.tooltip)
       const list = attrs({ ...node, attrs: referenceAttrs(node, ctx) }, ctx, { drop: ['href', ...(title === undefined ? [] : ['title'])] })
-      return [link(node.href, title ?? null, children, list, node.pos, ctx)]
+      const notes = ctx.linkNotes
+      ctx.linkNotes = []
+      return [link(node.href, title ?? null, children, list, node.pos, ctx), ...notes]
     }
     case 'image': {
       if (node.src === undefined) return referenceText(node, [text(node.alt ?? '', undefined, ctx)], ctx, '!')
-      const title = node.tooltip ?? (node.key === undefined ? undefined : ctx.linkTitles.get(node.key))
+      const title = node.tooltip ?? (node.key === undefined ? undefined : ctx.linkDefs.get(node.key)?.tooltip)
       const list = attrs({ ...node, attrs: referenceAttrs(node, ctx) }, ctx, { drop: ['src', 'alt', ...(title === undefined ? [] : ['title'])] })
       const image: MdNode = { type: 'image', url: sanitizeUrl(node.src, ctx.policy), alt: node.alt ?? '', title: title ?? null }
       return [withProps(withPosition(image, node.pos, ctx), list)]
@@ -986,16 +1010,13 @@ function inline(node: Inline, ctx: Context): MdNode[] {
       return [custom('carveAbbreviation', 'abbr', [['title', node.expansion]], [text(node.key, undefined, ctx)], node.pos, ctx)]
     case 'footnote_ref': {
       if (node.number === undefined || !ctx.footnoteDefs.has(node.key)) return [text(`[^${node.key}]`, node.pos, ctx)]
-      noteFootnote(ctx, node.key)
-      return [withPosition({ type: 'footnoteReference', identifier: node.key, label: node.key }, node.pos, ctx)]
+      return footnoteReference(node, ctx.footnoteIds.get(node.key)!, node.key, ctx)
     }
     case 'inline_footnote': {
       if (node.number === undefined) return [text('[^]', node.pos, ctx)]
-      let identifier = `carve-inline-${node.number}`
-      while (ctx.footnoteDefs.has(identifier) || ctx.inlineNotes.has(identifier)) identifier += '-'
+      const identifier = freeFootnoteId(`carve-inline-${node.number}`, ctx)
       ctx.inlineNotes.set(identifier, node.children)
-      noteFootnote(ctx, identifier)
-      return [withPosition({ type: 'footnoteReference', identifier, label: identifier }, node.pos, ctx)]
+      return footnoteReference(node, identifier, identifier, ctx)
     }
     case 'hard_break':
       return [withPosition({ type: 'break' }, node.pos, ctx)]
@@ -1035,23 +1056,65 @@ function semanticSpan(node: Extract<Inline, { type: 'span' }>, ctx: Context): Md
 // Footnotes
 // ---------------------------------------------------------------------------
 
-function noteFootnote(ctx: Context, identifier: string): void {
-  if (!ctx.footnoteOrder.includes(identifier)) ctx.footnoteOrder.push(identifier)
+/** mdast-util-to-hast looks notes up by the upper-case identifier and builds ids from the lower-case one. */
+function foldFootnoteId(identifier: string): string {
+  return identifier.toUpperCase().toLowerCase()
+}
+
+function freeFootnoteId(base: string, ctx: Context): string {
+  let identifier = base
+  // One hyphen before the number would read as a second reference to `base` in the ids the host generates.
+  for (let suffix = 2; ctx.footnoteFolds.has(foldFootnoteId(identifier)); suffix++) identifier = `${base}--${suffix}`
+  ctx.footnoteFolds.add(foldFootnoteId(identifier))
+  return identifier
+}
+
+/** Carve footnote keys are case-sensitive; a key that differs from an earlier one only in case gets an identifier of its own. */
+function assignFootnoteIds(ctx: Context): void {
+  const clashing: string[] = []
+  for (const key of ctx.footnoteDefs.keys()) {
+    const fold = foldFootnoteId(key)
+    if (ctx.footnoteFolds.has(fold)) {
+      clashing.push(key)
+      continue
+    }
+    ctx.footnoteFolds.add(fold)
+    ctx.footnoteIds.set(key, key)
+  }
+  for (const key of clashing) ctx.footnoteIds.set(key, freeFootnoteId(key, ctx))
+}
+
+/** `fromMdast` reads the key where the identifier is not it. */
+function withFootnoteKey(node: MdNode, key: string): MdNode {
+  if (node['identifier'] !== key) node.data = { ...node.data, carveFootnoteKey: key }
+  return node
+}
+
+function footnoteReference(node: FootnoteRefNode | InlineFootnoteNode, identifier: string, key: string, ctx: Context): MdNode[] {
+  ctx.footnoteOrder.add(identifier)
+  const reference = withPosition({ type: 'footnoteReference', identifier, label: key }, node.pos, ctx)
+  withFootnoteKey(withProps(reference, attrs(node, ctx, { drop: ['href', 'role'] })), key)
+  if (!ctx.insideLink) return [reference]
+  ctx.linkNotes.push(reference)
+  return []
 }
 
 function footnoteDefinitions(ctx: Context): MdNode[] {
   const out: MdNode[] = []
-  // A note body can reference further notes, which grows the order while this loop runs.
-  for (let i = 0; i < ctx.footnoteOrder.length; i++) {
-    const identifier = ctx.footnoteOrder[i]!
+  const keys = new Map([...ctx.footnoteIds].map(([key, identifier]) => [identifier, key]))
+  // A note body can reference further notes, which grows the set while this loop runs.
+  for (const identifier of ctx.footnoteOrder) {
     const inlineBody = ctx.inlineNotes.get(identifier)
-    const children = within(ctx, 'insideLink', false, () => inlineBody
-      ? [{ type: 'paragraph', children: inlines(inlineBody, ctx) }]
-      : convertBlocks(ctx.footnoteDefs.get(identifier) ?? [], ctx))
-    const definition: MdNode = { type: 'footnoteDefinition', identifier, label: identifier, children }
-    // Marks the notes `inline_footnote` produced, which `fromMdast` writes back inline.
-    if (inlineBody) definition.data = { carveInlineNote: true }
-    out.push(definition)
+    if (inlineBody) {
+      const children = within(ctx, 'insideLink', false, () => [{ type: 'paragraph', children: inlines(inlineBody, ctx) }])
+      // Marks the notes `inline_footnote` produced, which `fromMdast` writes back inline.
+      out.push({ type: 'footnoteDefinition', identifier, label: identifier, children, data: { carveInlineNote: true } })
+      continue
+    }
+    const key = keys.get(identifier)!
+    const note = ctx.footnoteDefs.get(key)!
+    const children = within(ctx, 'insideLink', false, () => convertBlocks(note.children, ctx))
+    out.push(withFootnoteKey(withPosition({ type: 'footnoteDefinition', identifier, label: key, children }, note.pos, ctx), key))
   }
   return out
 }

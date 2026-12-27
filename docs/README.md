@@ -45,6 +45,8 @@ Carve constructs with an mdast equivalent become that node. Attributes travel
 in `data.hProperties`. Everything else becomes a `carve*` node with
 `data.hName` and `data.hProperties`, so remark-rehype renders the element
 carve-js renders. Source positions are kept wherever the Carve AST has them.
+A column counts UTF-16 code units, as the offset does; in an included file it
+counts code points.
 
 | Carve node                                           | mdast node                                                                       |
 | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -60,7 +62,7 @@ carve-js renders. Source positions are kept wherever the Carve AST has them.
 | `image`                                              | `image`                                                                          |
 | `table` with one header row and no spans or caption  | `table`, `tableRow`, `tableCell` (`align` per column)                            |
 | other `table`                                        | `carveTable`, `carveTableCaption`, `carveTableSection`, `carveTableRow`, `carveTableCell` |
-| `footnote_ref`, `inline_footnote`, `footnote`        | `footnoteReference`, `footnoteDefinition` (`data.carveInlineNote` on the definition of an inline note) |
+| `footnote_ref`, `inline_footnote`, `footnote`        | `footnoteReference`, `footnoteDefinition` (`data.carveInlineNote` on the definition of an inline note, `data.carveFootnoteKey` where the identifier is not the Carve key) |
 | `thematic_break`                                     | `thematicBreak`                                                                  |
 | `hard_break`                                         | `break`                                                                          |
 | `raw_inline`, `raw_block` for `html` with `rawHtml`  | `html`                                                                           |
@@ -128,7 +130,8 @@ input for the feature demo and every test case, with and without sections. The
 source is not kept byte for byte: the writer's canonical spelling replaces the
 author's, ids a heading generates anyway are not written, comments are gone,
 caption numbers come back as the numbers they rendered, and cross-references
-come back as links.
+come back as links. A note mark inside link text comes back after the link,
+where it renders.
 
 ## Differences from carve-js HTML
 
@@ -137,7 +140,9 @@ attribute order and whitespace between blocks. These are the known differences:
 
 - **Footnotes** use remark-rehype's GFM footnote markup
   (`section.footnotes`, `user-content-` ids) instead of carve-js endnotes. The
-  notes, their order and their content are the same.
+  notes, their order and their content are the same. An id or class on a
+  footnote reference lands on the `<sup>`, and the backlink keeps its
+  generated target.
 - **Task checkboxes** have no `aria-label`. remark-rehype builds the checkbox
   from `listItem.checked`, and node data cannot reach it.
 - **Code block attributes**, including the title, land on `<code>` instead of
@@ -146,7 +151,6 @@ attribute order and whitespace between blocks. These are the known differences:
 - **URLs** are percent-encoded by remark-rehype (`a\b` becomes `a%5Cb`).
 - **A tight list item with a second block** loses that block's `<p>` : remark-rehype unwraps every paragraph of a tight item, carve-js
   only the first.
-- **A footnote reference inside link text** renders as a nested link.
 - **The `::: footnotes` placement directive** renders as a plain directive;
   the notes stay at the end.
 - **Body header rows and columns** (`body-header-rows`, `body-header-cols`) are
